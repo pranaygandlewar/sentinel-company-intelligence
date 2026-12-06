@@ -61,6 +61,12 @@ def render_report_markdown(report: InvestigationReportResponse) -> str:
     )
     lines.extend(
         _format_grounded_section(
+            "Corporate Governance, Audit & Compliance",
+            report.corporate_governance_and_audit,
+        )
+    )
+    lines.extend(
+        _format_grounded_section(
             "6. Verified Findings",
             report.verified_findings,
         )

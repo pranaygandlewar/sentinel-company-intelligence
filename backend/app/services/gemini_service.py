@@ -86,6 +86,7 @@ _CLAIM_EXTRACTION_SCHEMA: dict[str, Any] = {
                             "company_identity",
                             "products_services",
                             "business_activities",
+                            "governance_audit",
                             "leadership",
                             "locations",
                             "technology",
@@ -183,6 +184,10 @@ _ANALYSIS_REPORT_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": _GROUNDED_STATEMENT_SCHEMA,
         },
+        "corporate_governance_and_audit": {
+            "type": "array",
+            "items": _GROUNDED_STATEMENT_SCHEMA,
+        },
         "verified_findings": {
             "type": "array",
             "items": _GROUNDED_STATEMENT_SCHEMA,
@@ -211,6 +216,7 @@ _ANALYSIS_REPORT_SCHEMA: dict[str, Any] = {
         "company_identity_and_background",
         "products_and_services",
         "business_activities",
+        "corporate_governance_and_audit",
         "verified_findings",
         "contradictions",
         "unverified_claims",
@@ -235,16 +241,23 @@ def _build_analysis_report_prompt(
         "1. NEVER introduce any company fact, URL, date, statistic, financial figure, or leadership name "
         "that is not directly contained in the provided verified claims.\n"
         "2. EVERY factual statement in company_overview, executive_summary_statements, "
-        "company_identity_and_background, products_and_services, business_activities, verified_findings, "
-        "contradictions, and unverified_claims MUST reference one or more exact 'claim_id' values from the input.\n"
+        "company_identity_and_background, products_and_services, business_activities, "
+        "corporate_governance_and_audit, verified_findings, contradictions, and unverified_claims "
+        "MUST reference one or more exact 'claim_id' values from the input.\n"
         "3. Do NOT place Unverified or Contradicted claims into company_overview, executive_summary_statements, "
-        "company_identity_and_background, products_and_services, business_activities, or verified_findings as established facts.\n"
-        "4. Place Contradicted claims in 'contradictions' and Unverified claims in 'unverified_claims'.\n"
-        "5. Clearly separate analytical inferences from facts: place any non-explicit interpretation ONLY in "
+        "company_identity_and_background, products_and_services, business_activities, "
+        "corporate_governance_and_audit, or verified_findings as established facts.\n"
+        "4. STRICT SECTION ACCURACY & NO EXTRAPOLATION:\n"
+        "   - Place statutory auditors, external audit firms, audit committee, board governance, or regulatory/compliance findings ONLY in 'corporate_governance_and_audit'.\n"
+        "   - NEVER place external auditors, audit firm locations, trademark registrations, or office addresses into 'business_activities' or 'products_and_services'.\n"
+        "   - NEVER infer or add operational phrasing (such as 'for corporate operations' or 'manages business operations') from an auditor's identity or location.\n"
+        "   - Do NOT duplicate the same claim across unrelated thematic body sections (company_identity_and_background, products_and_services, business_activities, corporate_governance_and_audit); place each claim in its single most accurate section.\n"
+        "5. Place Contradicted claims in 'contradictions' and Unverified claims in 'unverified_claims'.\n"
+        "6. Clearly separate analytical inferences from facts: place any non-explicit interpretation ONLY in "
         "'analytical_inferences', citing the exact 'based_on_claim_ids' it derives from and explaining uncertainty.\n"
-        "6. Leave a section's list EMPTY if no verified claims support that section.\n"
-        "7. Document missing topics, single-source limitations, or unverified areas in 'information_gaps'.\n"
-        "8. Return strictly valid JSON matching the required schema.\n\n"
+        "7. Leave a section's list EMPTY if no verified claims support that section.\n"
+        "8. Document missing topics, single-source limitations, or unverified areas in 'information_gaps'.\n"
+        "9. Return strictly valid JSON matching the required schema.\n\n"
         f"VERIFIED CLAIMS INPUT:\n{serialized_claims}"
     )
 
@@ -263,6 +276,7 @@ def _build_claim_extraction_prompt(
         "- company_identity: Company identity, corporate structure/subsidiaries, founding background, mission\n"
         "- products_services: Specific products, platforms, and services offered\n"
         "- business_activities: Business segments, core operations, and target industries/customers\n"
+        "- governance_audit: Statutory auditors, external audit firms, governance, or compliance disclosures\n"
         "- leadership: Executives, founders, or leadership ONLY when explicitly named in sources\n"
         "- locations: Headquarters, offices, jurisdictions, or geographic presence explicitly stated\n"
         "- technology: Technical capabilities, architecture, or integrations stated in sources\n"

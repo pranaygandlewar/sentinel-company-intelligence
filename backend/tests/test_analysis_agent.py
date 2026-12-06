@@ -517,3 +517,184 @@ def test_analyze_before_verification_returns_400(client: TestClient) -> None:
     resp = client.post(f"/api/investigations/{inv_id}/analyze")
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "VERIFICATION_REQUIRED"
+
+
+def test_report_validator_routes_auditor_to_governance_and_blocks_unsupported_business_activities() -> None:
+    sources = [
+        ResearchSource(
+            id="src-20f",
+            investigation_id="inv-infy",
+            source_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+            canonical_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+            page_title="20-F",
+            meta_description=None,
+            headings_json='["20-F"]',
+            extracted_text=(
+                "Auditor ID: 0 1180 | Auditor Name: Deloitte Haskins & Sells LLP | "
+                "Auditor Location: Bengaluru, Karnataka, India\n"
+                "Infosys is a registered trademark of Infosys Limited in countries including "
+                "United States, India, United Kingdom and Australia."
+            ),
+            extracted_facts_json="[]",
+            content_hash="h-20f",
+            http_status=200,
+            retrieval_status="retrieved",
+        )
+    ]
+    claims = [
+        EvidenceRecord(
+            id="claim-auditor",
+            investigation_id="inv-infy",
+            claim="Deloitte Haskins & Sells LLP is located in Bengaluru, Karnataka, India and acts as an auditor.",
+            category="company_identity",
+            source_name="20-F",
+            source_url=sources[0].source_url,
+            evidence_excerpt="Auditor ID: 0 1180 | Auditor Name: Deloitte Haskins & Sells LLP | Auditor Location: Bengaluru, Karnataka, India",
+            verdict=EvidenceVerdict.SUPPORTED.value,
+            confidence_score=0.85,
+        ),
+        EvidenceRecord(
+            id="claim-trademark",
+            investigation_id="inv-infy",
+            claim="Infosys is a registered trademark of Infosys Limited in United States, India, United Kingdom and Australia.",
+            category="company_identity",
+            source_name="20-F",
+            source_url=sources[0].source_url,
+            evidence_excerpt="Infosys is a registered trademark of Infosys Limited in countries including United States, India, United Kingdom and Australia.",
+            verdict=EvidenceVerdict.SUPPORTED.value,
+            confidence_score=0.85,
+        ),
+        EvidenceRecord(
+            id="claim-biz",
+            investigation_id="inv-infy",
+            claim="Infosys provides technology consulting and digital transformation services.",
+            category="business_activities",
+            source_name="20-F",
+            source_url=sources[0].source_url,
+            evidence_excerpt="Infosys provides technology consulting and digital transformation services.",
+            verdict=EvidenceVerdict.SUPPORTED.value,
+            confidence_score=0.85,
+        ),
+    ]
+
+    misclassified_payload = {
+        "company_overview": [
+            {
+                "statement": "Infosys Limited holds registered trademarks across major markets.",
+                "claim_ids": ["claim-trademark"],
+            }
+        ],
+        "executive_summary_statements": [],
+        "company_identity_and_background": [
+            {
+                "statement": "Infosys is a registered trademark of Infosys Limited in United States, India, United Kingdom and Australia.",
+                "claim_ids": ["claim-trademark"],
+            },
+            {
+                "statement": "Deloitte Haskins & Sells LLP, located in Bengaluru, Karnataka, India, acts as an auditor.",
+                "claim_ids": ["claim-auditor"],
+            },
+        ],
+        "products_and_services": [
+            {
+                "statement": "Deloitte Haskins & Sells LLP provides statutory audit services.",
+                "claim_ids": ["claim-auditor"],
+            }
+        ],
+        "business_activities": [
+            {
+                "statement": "Deloitte Haskins & Sells LLP acts as an auditor for corporate operations based in Bengaluru.",
+                "claim_ids": ["claim-auditor"],
+            },
+            {
+                "statement": "Infosys conducts corporate operations globally under its registered trademark.",
+                "claim_ids": ["claim-trademark"],
+            },
+            {
+                "statement": "Infosys provides technology consulting and digital transformation services.",
+                "claim_ids": ["claim-biz"],
+            },
+            # Duplicate of the valid business activity claim inside company_identity below shouldn't duplicate
+        ],
+        "corporate_governance_and_audit": [],
+        "verified_findings": [
+            {
+                "statement": "Deloitte Haskins & Sells LLP acts as an auditor for Infosys Limited.",
+                "claim_ids": ["claim-auditor"],
+            }
+        ],
+        "contradictions": [],
+        "unverified_claims": [],
+        "analytical_inferences": [],
+        "information_gaps": [],
+        "overall_confidence_rationale": "Grounded SEC filing claims.",
+    }
+
+    validated = validate_analysis_report_output(
+        json.dumps(misclassified_payload), claims, sources
+    )
+
+    # Auditor finding must be routed to corporate_governance_and_audit, not business_activities/products/identity
+    assert len(validated.sections["corporate_governance_and_audit"]) == 1
+    gov_item = validated.sections["corporate_governance_and_audit"][0]
+    assert gov_item["claim_ids"] == ["claim-auditor"]
+    assert "Deloitte Haskins & Sells LLP" in gov_item["statement"]
+    assert "corporate operations" not in gov_item["statement"].lower()
+
+    assert validated.sections["products_and_services"] == []
+    assert len(validated.sections["business_activities"]) == 1
+    assert validated.sections["business_activities"][0]["claim_ids"] == ["claim-biz"]
+
+    # No duplicate auditor finding remaining in company_identity_and_background
+    assert len(validated.sections["company_identity_and_background"]) == 1
+    assert validated.sections["company_identity_and_background"][0]["claim_ids"] == ["claim-trademark"]
+
+    # Auditor + unsupported "corporate operations" statements in business_activities and products_and_services rejected
+    assert validated.rejected_statements >= 3
+    assert "claim-auditor" in validated.verified_claim_ids
+    assert len(validated.sections["sources_and_evidence_references"]) == 1
+
+
+def test_report_validator_preserves_and_deduplicates_across_thematic_sections() -> None:
+    sources, claims = _sample_sources_and_claims()
+    payload = {
+        "company_overview": [],
+        "executive_summary_statements": [],
+        "company_identity_and_background": [
+            {
+                "statement": "Atlas Bio develops protein folding analytics software in Boston.",
+                "claim_ids": ["claim-sup-1"],
+            }
+        ],
+        "products_and_services": [
+            {
+                "statement": "Atlas Bio develops protein folding analytics software in Boston.",
+                "claim_ids": ["claim-sup-1"],
+            }
+        ],
+        "business_activities": [
+            {
+                "statement": "Atlas Bio develops protein folding analytics software in Boston.",
+                "claim_ids": ["claim-sup-1"],
+            }
+        ],
+        "corporate_governance_and_audit": [],
+        "verified_findings": [
+            {
+                "statement": "Atlas Bio develops protein folding analytics software in Boston.",
+                "claim_ids": ["claim-sup-1"],
+            }
+        ],
+        "contradictions": [],
+        "unverified_claims": [],
+        "analytical_inferences": [],
+        "information_gaps": [],
+        "overall_confidence_rationale": "Single supported claim.",
+    }
+
+    validated = validate_analysis_report_output(json.dumps(payload), claims, sources)
+    # Appears in highest-priority thematic section (products_and_services), omitted from duplicates
+    assert len(validated.sections["products_and_services"]) == 1
+    assert validated.sections["business_activities"] == []
+    assert validated.sections["company_identity_and_background"] == []
+

@@ -264,6 +264,7 @@ class InvestigationReportResponse(BaseModel):
     company_identity_and_background: List[GroundedReportStatementSchema] = Field(default_factory=list)
     products_and_services: List[GroundedReportStatementSchema] = Field(default_factory=list)
     business_activities: List[GroundedReportStatementSchema] = Field(default_factory=list)
+    corporate_governance_and_audit: List[GroundedReportStatementSchema] = Field(default_factory=list)
     verified_findings: List[GroundedReportStatementSchema] = Field(default_factory=list)
     contradictions: List[GroundedReportStatementSchema] = Field(default_factory=list)
     unverified_claims: List[GroundedReportStatementSchema] = Field(default_factory=list)

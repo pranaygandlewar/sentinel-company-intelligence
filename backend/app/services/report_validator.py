@@ -52,6 +52,7 @@ class RawAnalysisReportPayload(BaseModel):
     company_identity_and_background: list[RawGroundedStatement] = Field(default_factory=list)
     products_and_services: list[RawGroundedStatement] = Field(default_factory=list)
     business_activities: list[RawGroundedStatement] = Field(default_factory=list)
+    corporate_governance_and_audit: list[RawGroundedStatement] = Field(default_factory=list)
     verified_findings: list[RawGroundedStatement] = Field(default_factory=list)
     contradictions: list[RawGroundedStatement] = Field(default_factory=list)
     unverified_claims: list[RawGroundedStatement] = Field(default_factory=list)
@@ -88,11 +89,68 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_AUDIT_GOVERNANCE_RE = re.compile(
+    r"\b(auditor|auditors|statutory audit|independent registered public accounting|"
+    r"audit firm|audit committee|compliance officer|regulatory compliance|"
+    r"board of directors|chartered accountants)\b",
+    re.IGNORECASE,
+)
+
+_UNSUPPORTED_ACTIVITY_RE = re.compile(
+    r"\b(corporate operations|business operations|core operations|"
+    r"operating activities|commercial operations|revenue-generating)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_audit_or_governance_record(rec: EvidenceRecord) -> bool:
+    return rec.category == "governance_audit" or bool(
+        _AUDIT_GOVERNANCE_RE.search(f"{rec.claim} {rec.evidence_excerpt}")
+    )
+
+
+def _has_ungrounded_operational_extrapolation(
+    stmt_text: str,
+    cited_records: list[EvidenceRecord],
+) -> bool:
+    cited_corpus = " ".join(f"{r.claim} {r.evidence_excerpt}" for r in cited_records).lower()
+    for match in _UNSUPPORTED_ACTIVITY_RE.finditer(stmt_text):
+        if match.group(0).lower() not in cited_corpus:
+            return True
+    return False
+
+
+def _is_valid_for_business_activities(
+    stmt_text: str,
+    cited_records: list[EvidenceRecord],
+) -> bool:
+    if _AUDIT_GOVERNANCE_RE.search(stmt_text) or any(
+        _is_audit_or_governance_record(rec) for rec in cited_records
+    ):
+        return False
+    if _has_ungrounded_operational_extrapolation(stmt_text, cited_records):
+        return False
+    return True
+
+
+def _is_valid_for_products_services(
+    stmt_text: str,
+    cited_records: list[EvidenceRecord],
+) -> bool:
+    if _AUDIT_GOVERNANCE_RE.search(stmt_text) or any(
+        _is_audit_or_governance_record(rec) for rec in cited_records
+    ):
+        return False
+    return True
+
+
 def _validate_statement_list(
     raw_items: list[RawGroundedStatement],
     claims_by_id: dict[str, EvidenceRecord],
     allowed_verdicts: set[str],
     counters: dict[str, int],
+    *,
+    filter_fn: Any = None,
 ) -> list[dict[str, Any]]:
     validated: list[dict[str, Any]] = []
     seen_statements: set[str] = set()
@@ -115,6 +173,14 @@ def _validate_statement_list(
             continue
 
         stmt_text = _normalize_ws(item.statement)
+        cited_records = [claims_by_id[cid] for cid in valid_ids]
+        if _has_ungrounded_operational_extrapolation(stmt_text, cited_records):
+            counters["rejected_statements"] += 1
+            continue
+        if filter_fn is not None and not filter_fn(stmt_text, cited_records):
+            counters["rejected_statements"] += 1
+            continue
+
         stmt_key = stmt_text.lower()
         if stmt_key in seen_statements:
             continue
@@ -199,15 +265,74 @@ def validate_analysis_report_output(
     executive_summary_statements = _validate_statement_list(
         raw_payload.executive_summary_statements, claims_by_id, supported_only, counters
     )
-    company_identity = _validate_statement_list(
+    company_identity_raw = _validate_statement_list(
         raw_payload.company_identity_and_background, claims_by_id, supported_only, counters
     )
-    products_services = _validate_statement_list(
-        raw_payload.products_and_services, claims_by_id, supported_only, counters
+    products_services_raw = _validate_statement_list(
+        raw_payload.products_and_services,
+        claims_by_id,
+        supported_only,
+        counters,
+        filter_fn=_is_valid_for_products_services,
     )
-    business_activities = _validate_statement_list(
-        raw_payload.business_activities, claims_by_id, supported_only, counters
+    business_activities_raw = _validate_statement_list(
+        raw_payload.business_activities,
+        claims_by_id,
+        supported_only,
+        counters,
+        filter_fn=_is_valid_for_business_activities,
     )
+    corporate_governance_raw = _validate_statement_list(
+        raw_payload.corporate_governance_and_audit, claims_by_id, supported_only, counters
+    )
+
+    # Relocate audit/governance statements placed inside company_identity_and_background
+    company_identity_clean: list[dict[str, Any]] = []
+    covered_governance_ids = {
+        cid for item in corporate_governance_raw for cid in item["claim_ids"]
+    }
+    for item in company_identity_raw:
+        cited = [claims_by_id[cid] for cid in item["claim_ids"]]
+        if all(_is_audit_or_governance_record(rec) for rec in cited):
+            if not any(cid in covered_governance_ids for cid in item["claim_ids"]):
+                corporate_governance_raw.append(item)
+                covered_governance_ids.update(item["claim_ids"])
+        else:
+            company_identity_clean.append(item)
+
+    # Ensure supported audit/governance claims are never lost if rejected from business_activities
+    for rec in claims:
+        if (
+            rec.verdict == EvidenceVerdict.SUPPORTED.value
+            and _is_audit_or_governance_record(rec)
+            and rec.id not in covered_governance_ids
+        ):
+            corporate_governance_raw.append(
+                {"statement": _normalize_ws(rec.claim), "claim_ids": [rec.id]}
+            )
+            covered_governance_ids.add(rec.id)
+
+    # Deduplicate claims across unrelated thematic body sections in specificity priority order
+    seen_thematic_claim_sets: set[tuple[str, ...]] = set()
+    seen_thematic_statements: set[str] = set()
+
+    def _dedup_thematic(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for item in items:
+            claim_sig = tuple(sorted(item["claim_ids"]))
+            stmt_sig = item["statement"].lower()
+            if claim_sig in seen_thematic_claim_sets or stmt_sig in seen_thematic_statements:
+                continue
+            seen_thematic_claim_sets.add(claim_sig)
+            seen_thematic_statements.add(stmt_sig)
+            result.append(item)
+        return result
+
+    corporate_governance = _dedup_thematic(corporate_governance_raw)
+    products_services = _dedup_thematic(products_services_raw)
+    business_activities = _dedup_thematic(business_activities_raw)
+    company_identity = _dedup_thematic(company_identity_clean)
+
     verified_findings = _validate_statement_list(
         raw_payload.verified_findings, claims_by_id, supported_only, counters
     )
@@ -256,6 +381,7 @@ def validate_analysis_report_output(
         or company_identity
         or products_services
         or business_activities
+        or corporate_governance
         or verified_findings
     )
     if has_supported_in_db and not any_grounded_fact:
@@ -302,6 +428,7 @@ def validate_analysis_report_output(
         company_identity,
         products_services,
         business_activities,
+        corporate_governance,
         verified_findings,
         contradictions,
         unverified_claims,
@@ -418,6 +545,7 @@ def validate_analysis_report_output(
         "company_identity_and_background": company_identity,
         "products_and_services": products_services,
         "business_activities": business_activities,
+        "corporate_governance_and_audit": corporate_governance,
         "verified_findings": verified_findings,
         "contradictions": contradictions,
         "unverified_claims": unverified_claims,

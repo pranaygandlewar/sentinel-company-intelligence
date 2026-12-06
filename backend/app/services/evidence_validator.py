@@ -15,6 +15,7 @@ ALLOWED_CLAIM_CATEGORIES = frozenset(
         "company_identity",
         "products_services",
         "business_activities",
+        "governance_audit",
         "leadership",
         "locations",
         "technology",

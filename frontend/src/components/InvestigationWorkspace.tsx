@@ -885,6 +885,14 @@ export function InvestigationWorkspace({
                 />
               )}
 
+              {(reportDetail.corporate_governance_and_audit?.length ?? 0) > 0 && (
+                <GroundedSectionCard
+                  title="Corporate Governance, Audit & Compliance"
+                  icon={<ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />}
+                  items={reportDetail.corporate_governance_and_audit ?? []}
+                />
+              )}
+
               <GroundedSectionCard
                 title="Verified Findings"
                 icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}

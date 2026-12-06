@@ -160,6 +160,9 @@ class InvestigationService:
             ),
             products_and_services=sections.get("products_and_services", []),
             business_activities=sections.get("business_activities", []),
+            corporate_governance_and_audit=sections.get(
+                "corporate_governance_and_audit", []
+            ),
             verified_findings=sections.get("verified_findings", []),
             contradictions=sections.get("contradictions", []),
             unverified_claims=sections.get("unverified_claims", []),

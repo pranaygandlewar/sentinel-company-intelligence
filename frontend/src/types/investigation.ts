@@ -132,6 +132,7 @@ export interface InvestigationReportResponse {
   company_identity_and_background: GroundedReportStatement[];
   products_and_services: GroundedReportStatement[];
   business_activities: GroundedReportStatement[];
+  corporate_governance_and_audit?: GroundedReportStatement[];
   verified_findings: GroundedReportStatement[];
   contradictions: GroundedReportStatement[];
   unverified_claims: GroundedReportStatement[];
