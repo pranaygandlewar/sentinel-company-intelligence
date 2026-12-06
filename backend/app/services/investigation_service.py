@@ -1,12 +1,22 @@
-"""Service layer for managing investigation lifecycle and persistence."""
+"""Service layer for managing investigation lifecycle, events, and evidence."""
 
 from typing import Optional
-from sqlalchemy import desc, select
+from sqlalchemy import asc, desc, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import SentinelAPIError
-from app.models.investigation import Investigation, InvestigationStatus
-from app.schemas.investigation import InvestigationCreateRequest
+from app.models.investigation import (
+    Investigation,
+    InvestigationEvent,
+    InvestigationReport,
+    InvestigationStatus,
+    ResearchSource,
+)
+from app.schemas.investigation import (
+    ConfidenceAssessmentSchema,
+    InvestigationCreateRequest,
+    InvestigationReportResponse,
+)
 
 
 class InvestigationService:
@@ -24,6 +34,17 @@ class InvestigationService:
             status=InvestigationStatus.PENDING.value,
         )
         db.add(investigation)
+        db.flush()
+
+        db.add(
+            InvestigationEvent(
+                investigation_id=investigation.id,
+                stage="lifecycle",
+                event_type="investigation_created",
+                message=f"Investigation created for '{investigation.company_name}' with status 'pending'.",
+                source_url=investigation.website_url,
+            )
+        )
         db.commit()
         db.refresh(investigation)
         return investigation
@@ -42,7 +63,10 @@ class InvestigationService:
         """Retrieve a single investigation with its evidence ledger entries."""
         stmt = (
             select(Investigation)
-            .options(selectinload(Investigation.evidence_records))
+            .options(
+                selectinload(Investigation.evidence_records),
+                selectinload(Investigation.report_record),
+            )
             .where(Investigation.id == investigation_id)
         )
         investigation: Optional[Investigation] = db.scalars(stmt).first()
@@ -53,3 +77,84 @@ class InvestigationService:
                 message=f"Investigation '{investigation_id}' was not found.",
             )
         return investigation
+
+    @staticmethod
+    def get_investigation_events(
+        db: Session,
+        investigation_id: str,
+    ) -> tuple[Investigation, list[InvestigationEvent]]:
+        """Retrieve ordered lifecycle and agent events for an investigation."""
+        investigation = InvestigationService.get_investigation_by_id(db, investigation_id)
+        stmt = (
+            select(InvestigationEvent)
+            .where(InvestigationEvent.investigation_id == investigation.id)
+            .order_by(asc(InvestigationEvent.created_at))
+        )
+        events = list(db.scalars(stmt).all())
+        return investigation, events
+
+    @staticmethod
+    def get_investigation_evidence(
+        db: Session,
+        investigation_id: str,
+    ) -> tuple[Investigation, list[ResearchSource]]:
+        """Retrieve persisted research sources and evidence ledger entries."""
+        investigation = InvestigationService.get_investigation_by_id(db, investigation_id)
+        stmt = (
+            select(ResearchSource)
+            .where(ResearchSource.investigation_id == investigation.id)
+            .order_by(asc(ResearchSource.retrieved_at))
+        )
+        sources = list(db.scalars(stmt).all())
+        return investigation, sources
+
+    @staticmethod
+    def get_investigation_report(
+        db: Session,
+        investigation_id: str,
+    ) -> InvestigationReportResponse:
+        """Retrieve and deserialize the persisted structured intelligence report."""
+        investigation = InvestigationService.get_investigation_by_id(db, investigation_id)
+        report: Optional[InvestigationReport] = investigation.report_record
+        if report is None:
+            raise SentinelAPIError(
+                status_code=404,
+                code="REPORT_NOT_FOUND",
+                message=f"No intelligence report has been generated for investigation '{investigation_id}'.",
+            )
+
+        sections = report.sections
+        conf_data = sections.get("overall_confidence_assessment") or {
+            "overall_confidence": report.overall_confidence,
+            "confidence_label": report.confidence_label,
+            "rationale": "",
+        }
+        return InvestigationReportResponse(
+            id=report.id,
+            investigation_id=investigation.id,
+            company_name=investigation.company_name,
+            website_url=investigation.website_url,
+            report_status=report.report_status,
+            generated_at=report.generated_at,
+            updated_at=report.updated_at,
+            company_overview=sections.get("company_overview", []),
+            executive_summary=report.executive_summary,
+            executive_summary_statements=sections.get("executive_summary_statements", []),
+            company_identity_and_background=sections.get(
+                "company_identity_and_background", []
+            ),
+            products_and_services=sections.get("products_and_services", []),
+            business_activities=sections.get("business_activities", []),
+            verified_findings=sections.get("verified_findings", []),
+            contradictions=sections.get("contradictions", []),
+            unverified_claims=sections.get("unverified_claims", []),
+            analytical_assessment=report.analytical_inferences,
+            information_gaps_and_limitations=report.information_gaps,
+            sources_and_evidence_references=sections.get(
+                "sources_and_evidence_references", []
+            ),
+            overall_confidence_assessment=ConfidenceAssessmentSchema.model_validate(
+                conf_data
+            ),
+            verified_claim_ids=report.verified_claim_ids,
+        )

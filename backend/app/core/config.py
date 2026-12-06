@@ -1,7 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +21,21 @@ class Settings(BaseSettings):
         "http://localhost:5173,http://127.0.0.1:5173,"
         "http://localhost:5174,http://127.0.0.1:5174"
     )
+
+    # Gemini AI provider configuration
+    gemini_api_key: Optional[str] = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: float = 10.0
+    verification_timeout_seconds: float = 30.0
+    analysis_timeout_seconds: float = 30.0
+
+    # Research Agent configuration & limits
+    research_max_pages: int = 8
+    research_timeout_seconds: float = 10.0
+    research_max_response_bytes: int = 2_097_152  # 2 MiB
+    research_max_redirects: int = 5
+    research_max_extracted_chars: int = 20_000
+    research_user_agent: str = "SENTINEL-ResearchAgent/0.2"
 
     model_config = SettingsConfigDict(
         env_file=".env",

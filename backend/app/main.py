@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import health_router, investigations_router
+from app.api.routes import ai_router, health_router, investigations_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.database import init_db
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(health_router)
+    app.include_router(ai_router)
     app.include_router(investigations_router)
 
     return app

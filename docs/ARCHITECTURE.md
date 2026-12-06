@@ -21,55 +21,54 @@ SENTINEL is built as a **modular monolithic backend** paired with a **decoupled 
 +---------------------------------------------------------------+
 |                   FastAPI Modular Monolith                    |
 |                                                               |
-|  app/api/routes/          -> HTTP endpoints & status codes    |
+|  app/api/routes/          -> Health, AI health, Investigations |
 |  app/schemas/             -> Pydantic request/response checks |
-|  app/services/            -> Business logic & orchestration   |
-|  app/agents/              -> 3-Agent pipeline contracts       |
+|  app/services/            -> Investigation, Gemini, Validators, ReportExporter, SafeWebFetcher, HTML Extractor |
+|  app/agents/              -> ResearchAgent, VerificationAgent, AnalysisAgent & Orchestrator |
+|  app/core/url_security.py -> SSRF validation & DNS checks    |
 |  app/models/ + database.py -> SQLAlchemy ORM + SQLite         |
 +-------------------------------+-------------------------------+
                                 |
                                 v
 +---------------------------------------------------------------+
 |                 SQLite Persistence (sentinel.db)              |
-|  investigations           · evidence_records                  |
+|  investigations · research_sources · investigation_events ·   |
+|  evidence_records · investigation_reports                     |
 +---------------------------------------------------------------+
 ```
 
 ---
 
-## 3. Intended Three-Agent Investigation Pipeline
+## 3. Three-Agent Investigation Pipeline
 
-When autonomous execution is activated in subsequent phases, `InvestigationOrchestrator` coordinates three sequential, strictly scoped agents:
+`InvestigationOrchestrator` coordinates three sequential, strictly scoped stages:
 
 ```
 [Investigation Created: pending]
                |
                v
-  1. Research Agent (status: researching)
-     - Collects public company information (official site, filings, press, registries)
-     - Captures verbatim excerpts and exact source URLs
-     - Extracts discrete, testable factual claims
+  1. Research Agent (status: researching -> research_completed)  [Implemented in Phase 2B]
+     - Validates & normalizes target URL with SSRF/DNS/redirect guards
+     - Checks robots.txt directives
+     - Retrieves homepage & prioritizes About/Company/Products/Services/Solutions/Team/Contact pages
+     - Extracts metadata, headings, clean text & verbatim facts into research_sources
+     - Logs granular audit events into investigation_events
                |
                v
-  2. Verification Agent (status: verifying)
-     - Cross-checks each claim against retrieved source excerpts
-     - Assigns verdict: Supported | Contradicted | Unverified
-     - Calculates confidence score (0.0 - 1.0)
-     - Writes traceable rows into the Evidence Ledger
+  2. Verification Agent (status: verifying -> verified)           [Implemented in Phase 2C]
+     - Uses GeminiService structured JSON output to extract categorized claims from research_sources
+     - Runs deterministic EvidenceValidator: verifies source IDs & verbatim excerpts, rejects fabricated refs, preserves conflicting evidence
+     - Assigns verdict: Supported | Contradicted | Unverified and adjusts confidence deterministically
+     - Writes traceable rows into the Evidence Ledger (evidence_records)
                |
                v
-  3. Analysis Agent (status: analyzing -> completed)
-     - Synthesizes only from Evidence Ledger records
-     - Produces structured report:
-       * Executive Summary
-       * Verified Findings
-       * Contradictions
-       * Unverified Claims
-       * Sources
-       * Limitations
+  3. Analysis Agent (status: analyzing -> completed)              [Implemented in Phase 2D]
+     - Uses GeminiService structured JSON output to synthesize verified claims
+     - Runs deterministic ReportValidator: requires existing claim IDs per factual statement, separates inferences from facts, preserves contradictions & unverified claims
+     - Persists 12-section InvestigationReport (and Markdown export) before transitioning to completed
 ```
 
-If any stage encounters an unrecoverable error, the investigation transitions to `failed` with explicit error context rather than partial synthetic output.
+If any stage encounters an unrecoverable error, the investigation transitions to `failed` with explicit `error_message` context rather than partial synthetic output. Investigations completing Research Agent execution transition to `research_completed` (never `completed`) until verification and analysis run.
 
 ---
 
@@ -82,19 +81,28 @@ The **Evidence Ledger** (`evidence_records` table) is the audit backbone of SENT
 | `id` | `UUID string` | Unique ledger record identifier |
 | `investigation_id` | `UUID string (FK)` | Links record to parent `investigations` row |
 | `claim` | `text` | Atomic factual claim or finding under review |
-| `source_name` | `string` | Human-readable publisher or document title |
-| `source_url` | `string` | Exact public URL where the evidence was observed |
-| `evidence_excerpt` | `text` | Verbatim supporting or contradicting excerpt |
+| `category` | `string` | Claim category (`company_identity`, `products_services`, `business_activities`, `leadership`, `locations`, `technology`, `milestones`) |
+| `source_name` | `string` | Primary human-readable publisher or document title |
+| `source_url` | `string` | Primary exact public URL where evidence was observed |
+| `evidence_excerpt` | `text` | Primary verbatim supporting or contradicting excerpt |
+| `supporting_evidence_json` | `text (JSON)` | Array of verified `{source_id, source_url, source_name, excerpt}` objects |
+| `contradicting_evidence_json` | `text (JSON)` | Array of verified contradicting `{source_id, source_url, source_name, excerpt}` objects |
 | `verdict` | `enum` | `Supported`, `Contradicted`, or `Unverified` |
-| `confidence_score` | `float (0.0 - 1.0)` | Verification confidence score |
+| `confidence_score` | `float (0.0 - 1.0)` | Deterministically bounded verification confidence score |
+| `verified_at` | `datetime (UTC)` | Timestamp when verification completed |
 | `created_at` | `datetime (UTC)` | Timestamp when the record was logged |
 
 ---
 
-## 5. Phase 1 Foundation Boundaries
+## 5. Security & Grounding Controls (Phases 2B–2D)
 
-In Phase 1:
-
-- `POST /api/investigations` validates company input and persists investigations in `pending` status.
-- `app/agents/base.py` and `app/agents/orchestrator.py` define the pipeline contracts without simulated agent runs.
-- Frontend workspace and Evidence Ledger views render real persisted state and intentional empty states until Phase 2 populates real evidence.
+- **SSRF Protection (`app/core/url_security.py` & `app/services/web_fetcher.py`):**
+  - Restricts schemes to `http` and `https` without embedded credentials.
+  - Blocks `localhost`, `.local`, `.internal`, private, loopback, link-local (`169.254.0.0/16`), CGNAT (`100.64.0.0/10`), multicast, and reserved IP ranges.
+  - Resolves DNS before connecting and re-validates every redirect destination up to `RESEARCH_MAX_REDIRECTS`.
+  - Streams responses with strict byte-size (`RESEARCH_MAX_RESPONSE_BYTES`) and timeout (`RESEARCH_TIMEOUT_SECONDS`) caps.
+- **Evidence & Report Grounding (`app/services/evidence_validator.py` & `app/services/report_validator.py`):**
+  - Verification checks every `source_id` and verbatim excerpt against persisted `research_sources`.
+  - Analysis requires every factual report statement to reference persisted `evidence_records` claim IDs, strictly isolates `analytical_inferences`, preserves contradicted and unverified claims, builds source references and overall confidence deterministically, and persists `investigation_reports` before marking `completed`.
+- **Persistence:**
+  - `research_sources`, `investigation_events`, `evidence_records`, and `investigation_reports` maintain full auditability from raw web source to exported Markdown report.
