@@ -7,6 +7,7 @@ import {
   Database,
   FileSearch,
   Globe,
+  Loader2,
   ShieldCheck,
 } from "lucide-react";
 import { HealthResponse, InvestigationSummary } from "../types/investigation";
@@ -18,7 +19,8 @@ interface DashboardViewProps {
   investigations: InvestigationSummary[];
   loading: boolean;
   health: HealthResponse | null;
-  onCreateInvestigation: (companyName: string, websiteUrl?: string) => Promise<void>;
+  executingIds: Set<string>;
+  onCreateAndExecute: (companyName: string, websiteUrl: string) => Promise<void>;
   onSelectInvestigation: (id: string) => void;
   onViewAllHistory: () => void;
 }
@@ -27,19 +29,19 @@ const PIPELINE_STAGES = [
   {
     step: "01",
     name: "Research Agent",
-    description: "Collects verifiable public company filings, web pages, and disclosures.",
+    description: "Collects verifiable public company pages with SSRF and robots.txt guards.",
     icon: FileSearch,
   },
   {
     step: "02",
     name: "Verification Agent",
-    description: "Evaluates claims against retrieved excerpts with explicit verdicts.",
+    description: "Extracts claims and validates every excerpt deterministically against sources.",
     icon: ShieldCheck,
   },
   {
     step: "03",
     name: "Analysis Agent",
-    description: "Synthesizes verified findings, contradictions, and source limitations.",
+    description: "Synthesizes verified facts, inferences, gaps, and exportable Markdown reports.",
     icon: Cpu,
   },
 ];
@@ -48,12 +50,13 @@ export function DashboardView({
   investigations,
   loading,
   health,
-  onCreateInvestigation,
+  executingIds,
+  onCreateAndExecute,
   onSelectInvestigation,
   onViewAllHistory,
 }: DashboardViewProps) {
   const recentInvestigations = investigations.slice(0, 6);
-  const pendingCount = investigations.filter((item) => item.status === "pending").length;
+  const completedCount = investigations.filter((item) => item.status === "completed").length;
 
   return (
     <div className="space-y-6">
@@ -62,14 +65,15 @@ export function DashboardView({
         <div>
           <div className="inline-flex items-center gap-2 rounded-full border border-cyan-500/20 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-300">
             <Activity className="h-3 w-3" />
-            Intelligence Operations Console · Phase 1
+            Intelligence Operations Console · Autonomous Pipeline Active
           </div>
           <h1 className="mt-2.5 text-2xl font-semibold tracking-tight text-slate-100">
             Welcome to SENTINEL
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Autonomous company intelligence workspace designed around traceable evidence. Create
-            targets below and inspect structured dossiers as pipeline stages come online.
+            Autonomous company intelligence platform backed by the SENTINEL Evidence Ledger.
+            Launch a target investigation below to collect sources, verify claims, and synthesize
+            an auditable intelligence report.
           </p>
         </div>
 
@@ -81,16 +85,16 @@ export function DashboardView({
             </p>
           </div>
           <div className="panel-surface rounded-lg px-3 py-2">
-            <span className="text-slate-500">Pending Queue</span>
-            <p className="mt-0.5 font-mono text-base font-semibold text-amber-300">
-              {pendingCount}
+            <span className="text-slate-500">Completed</span>
+            <p className="mt-0.5 font-mono text-base font-semibold text-emerald-300">
+              {completedCount}
             </p>
           </div>
         </div>
       </div>
 
-      {/* Investigation Creation Form */}
-      <InvestigationLaunchForm onSubmit={onCreateInvestigation} />
+      {/* Investigation Creation & Launch Form */}
+      <InvestigationLaunchForm onSubmit={onCreateAndExecute} />
 
       {/* Main Content Split: Recent Investigations + Platform Overview */}
       <div className="grid gap-6 xl:grid-cols-12">
@@ -102,7 +106,7 @@ export function DashboardView({
                 Recent Investigations
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Select any dossier to open its investigation workspace.
+                Select any dossier to inspect sources, evidence ledger, and intelligence report.
               </p>
             </div>
             {investigations.length > 0 && (
@@ -132,39 +136,45 @@ export function DashboardView({
                 No investigations recorded yet
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Enter a company name above to create your first persisted investigation record.
+                Enter a company name and website above to launch your first investigation.
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800/80 bg-obsidian-950/50">
-              {recentInvestigations.map((inv) => (
-                <button
-                  key={inv.id}
-                  type="button"
-                  onClick={() => onSelectInvestigation(inv.id)}
-                  className="flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-slate-800/40"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2.5">
-                      <span className="truncate text-sm font-medium text-slate-100">
-                        {inv.company_name}
-                      </span>
-                      <StatusBadge status={inv.status} />
+              {recentInvestigations.map((inv) => {
+                const isRunning = executingIds.has(inv.id);
+                return (
+                  <button
+                    key={inv.id}
+                    type="button"
+                    onClick={() => onSelectInvestigation(inv.id)}
+                    className="flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-slate-800/40"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2.5">
+                        <span className="truncate text-sm font-medium text-slate-100">
+                          {inv.company_name}
+                        </span>
+                        <StatusBadge status={inv.status} />
+                        {isRunning && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                        )}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <Globe className="h-3 w-3 shrink-0" />
+                          {inv.website_url ?? "No website specified"}
+                        </span>
+                        <span>·</span>
+                        <span className="font-mono text-[11px]">
+                          {formatTimestamp(inv.created_at)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <Globe className="h-3 w-3 shrink-0" />
-                        {inv.website_url ?? "No website specified"}
-                      </span>
-                      <span>·</span>
-                      <span className="font-mono text-[11px]">
-                        {formatTimestamp(inv.created_at)}
-                      </span>
-                    </div>
-                  </div>
-                  <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-500" />
-                </button>
-              ))}
+                    <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-500" />
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>
@@ -196,8 +206,8 @@ export function DashboardView({
                           <span className="mr-1.5 font-mono text-cyan-400">{stage.step}</span>
                           {stage.name}
                         </span>
-                        <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                          Phase 2+
+                        <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                          Active
                         </span>
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-400">
@@ -222,8 +232,8 @@ export function DashboardView({
               </span>
             </div>
             <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-              Strict Evidence Integrity: SENTINEL never fabricates sources, claims, or
-              verification outcomes. Empty workspaces remain empty until verified data exists.
+              Strict Evidence Integrity: SENTINEL verifies every excerpt against persisted
+              sources and rejects unsupported statements or fabricated citations.
             </p>
           </div>
         </section>

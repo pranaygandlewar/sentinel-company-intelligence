@@ -2,7 +2,7 @@ import { EvidenceVerdict, InvestigationStatus } from "../types/investigation";
 
 const STATUS_STYLES: Record<
   InvestigationStatus,
-  { label: string; classes: string; dot: string }
+  { label: string; classes: string; dot: string; active?: boolean }
 > = {
   pending: {
     label: "Pending",
@@ -13,16 +13,29 @@ const STATUS_STYLES: Record<
     label: "Researching",
     classes: "bg-sky-500/10 text-sky-300 border-sky-500/25",
     dot: "bg-sky-400",
+    active: true,
+  },
+  research_completed: {
+    label: "Research Done",
+    classes: "bg-blue-500/10 text-blue-300 border-blue-500/25",
+    dot: "bg-blue-400",
   },
   verifying: {
     label: "Verifying",
     classes: "bg-cyan-500/10 text-cyan-300 border-cyan-500/25",
     dot: "bg-cyan-400",
+    active: true,
+  },
+  verified: {
+    label: "Verified",
+    classes: "bg-teal-500/10 text-teal-300 border-teal-500/25",
+    dot: "bg-teal-400",
   },
   analyzing: {
     label: "Analyzing",
     classes: "bg-indigo-500/10 text-indigo-300 border-indigo-500/25",
     dot: "bg-indigo-400",
+    active: true,
   },
   completed: {
     label: "Completed",
@@ -39,7 +52,7 @@ const STATUS_STYLES: Record<
 const VERDICT_STYLES: Record<EvidenceVerdict, string> = {
   Supported: "bg-emerald-500/10 text-emerald-300 border-emerald-500/25",
   Contradicted: "bg-rose-500/10 text-rose-300 border-rose-500/25",
-  Unverified: "bg-slate-500/10 text-slate-300 border-slate-500/25",
+  Unverified: "bg-amber-500/10 text-amber-300 border-amber-500/25",
 };
 
 export function StatusBadge({ status }: { status: InvestigationStatus }) {
@@ -48,7 +61,11 @@ export function StatusBadge({ status }: { status: InvestigationStatus }) {
     <span
       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium tracking-wide ${style.classes}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${style.dot} ${
+          style.active ? "animate-pulse" : ""
+        }`}
+      />
       {style.label}
     </span>
   );

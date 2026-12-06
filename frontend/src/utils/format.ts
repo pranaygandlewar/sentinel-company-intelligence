@@ -26,3 +26,33 @@ export function normalizeWebsiteInput(raw: string): string | undefined {
   }
   return trimmed;
 }
+
+export function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    return Boolean(parsed.hostname && parsed.hostname.includes("."));
+  } catch {
+    return false;
+  }
+}
+
+export function formatCategoryLabel(category: string): string {
+  if (!category) return "General";
+  return category
+    .split("_")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+export function buildReportFilename(companyName: string): string {
+  const slug = companyName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return `sentinel-${slug || "company"}-intelligence-report.md`;
+}

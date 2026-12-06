@@ -1,9 +1,9 @@
 import { FormEvent, useState } from "react";
 import { AlertCircle, ArrowRight, Building2, Globe, Loader2 } from "lucide-react";
-import { normalizeWebsiteInput } from "../utils/format";
+import { isValidHttpUrl, normalizeWebsiteInput } from "../utils/format";
 
 interface InvestigationLaunchFormProps {
-  onSubmit: (companyName: string, websiteUrl?: string) => Promise<void>;
+  onSubmit: (companyName: string, websiteUrl: string) => Promise<void>;
   compact?: boolean;
 }
 
@@ -18,6 +18,7 @@ export function InvestigationLaunchForm({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     setError(null);
 
     const trimmedName = companyName.trim();
@@ -27,6 +28,15 @@ export function InvestigationLaunchForm({
     }
 
     const normalizedUrl = normalizeWebsiteInput(websiteUrl);
+    if (!normalizedUrl) {
+      setError("Enter the company's official website URL (e.g., https://company.com).");
+      return;
+    }
+
+    if (!isValidHttpUrl(normalizedUrl)) {
+      setError("Enter a valid public HTTP or HTTPS website URL (e.g., https://company.com).");
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -51,8 +61,8 @@ export function InvestigationLaunchForm({
             Launch Target Investigation
           </h2>
           <p className="mt-1 text-xs text-slate-400">
-            Register a target organization in the SENTINEL ledger. Investigations initialize in{" "}
-            <span className="font-mono text-amber-300">pending</span> status.
+            Creates a persisted dossier and executes the autonomous Research, Verification, and
+            Analysis agents sequentially.
           </p>
         </div>
       </div>
@@ -85,7 +95,7 @@ export function InvestigationLaunchForm({
             htmlFor="company-website-input"
             className="mb-1.5 block text-xs font-medium text-slate-300"
           >
-            Company Website <span className="text-slate-500">(optional)</span>
+            Company Website <span className="text-cyan-400">*</span>
           </label>
           <div className="relative">
             <Globe className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -115,7 +125,8 @@ export function InvestigationLaunchForm({
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-4">
         <span className="text-[11px] text-slate-500">
-          Persists to SQLite via <code className="font-mono text-slate-400">POST /api/investigations</code>
+          Creates via <code className="font-mono text-slate-400">POST /api/investigations</code>{" "}
+          and runs <code className="font-mono text-slate-400">/execute</code>
         </span>
         <button
           type="submit"
@@ -125,7 +136,7 @@ export function InvestigationLaunchForm({
           {submitting ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Creating Investigation...
+              Creating &amp; Launching...
             </>
           ) : (
             <>

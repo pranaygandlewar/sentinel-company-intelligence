@@ -59,7 +59,7 @@ export function Sidebar({
                 SENTINEL
               </span>
               <span className="rounded border border-slate-700/80 bg-slate-800/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                v0.1
+                v0.2
               </span>
             </div>
             <p className="text-[11px] text-slate-400">Company Intelligence Ops</p>
@@ -142,7 +142,7 @@ export function Sidebar({
             </span>
           </div>
           <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-            Phase 1 Foundation · Zero-Fabrication Policy
+            3-Agent Pipeline · Zero-Fabrication Policy
           </p>
         </div>
       </div>
