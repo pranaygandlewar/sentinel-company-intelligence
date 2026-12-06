@@ -79,6 +79,19 @@ def get_investigation(
     return InvestigationDetailResponse.model_validate(investigation)
 
 
+@router.delete(
+    "/{investigation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_investigation(
+    investigation_id: str,
+    db: Session = Depends(get_db),
+) -> Response:
+    """Delete an investigation and cascade-remove its sources, evidence, events, and report."""
+    InvestigationService.delete_investigation(db, investigation_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post("/{investigation_id}/run", response_model=InvestigationRunResponse)
 async def run_investigation(
     investigation_id: str,

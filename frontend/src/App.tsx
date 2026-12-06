@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Menu, Shield } from "lucide-react";
 import {
   createInvestigation,
+  deleteInvestigation,
   executeInvestigation,
   exportInvestigationReportMarkdown,
   getAiHealth,
@@ -60,6 +61,8 @@ export function App() {
   // Active synchronous executions keyed by investigation ID
   const [executingIds, setExecutingIds] = useState<Set<string>>(() => new Set());
   const executingIdsRef = useRef<Set<string>>(new Set());
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
   const [executionErrors, setExecutionErrors] = useState<Record<string, string>>({});
 
   // Standalone Evidence Ledger view state
@@ -404,6 +407,63 @@ export function App() {
     }
   }, []);
 
+  const handleDeleteInvestigation = useCallback(
+    async (id: string) => {
+      if (deletingIdsRef.current.has(id) || executingIdsRef.current.has(id)) {
+        return;
+      }
+
+      const nextDeleting = new Set(deletingIdsRef.current);
+      nextDeleting.add(id);
+      deletingIdsRef.current = nextDeleting;
+      setDeletingIds(new Set(nextDeleting));
+
+      try {
+        await deleteInvestigation(id);
+        if (!isMountedRef.current) return;
+
+        setInvestigations((prev) => prev.filter((item) => item.id !== id));
+        setExecutionErrors((prev) => {
+          if (!(id in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        });
+
+        if (selectedIdRef.current === id) {
+          selectedIdRef.current = null;
+          setSelectedId(null);
+          setSelectedInvestigation(null);
+          setSelectedSources([]);
+          setSelectedEvents([]);
+          setSelectedReport(null);
+          setDetailError(null);
+          setSection((prev) => (prev === "workspace" ? "dashboard" : prev));
+        }
+
+        if (ledgerInvestigationId === id) {
+          setLedgerInvestigationId(null);
+          setLedgerRecords([]);
+          setLedgerError(null);
+        }
+      } catch (err) {
+        if (isMountedRef.current) {
+          setListError(
+            err instanceof Error ? err.message : "Failed to delete investigation."
+          );
+        }
+      } finally {
+        const updatedDeleting = new Set(deletingIdsRef.current);
+        updatedDeleting.delete(id);
+        deletingIdsRef.current = updatedDeleting;
+        if (isMountedRef.current) {
+          setDeletingIds(new Set(updatedDeleting));
+        }
+      }
+    },
+    [ledgerInvestigationId]
+  );
+
   return (
     <div className="flex min-h-screen bg-obsidian-950 text-slate-100">
       <Sidebar
@@ -455,8 +515,10 @@ export function App() {
               loading={loadingList}
               health={health}
               executingIds={executingIds}
+              deletingIds={deletingIds}
               onCreateAndExecute={handleCreateAndExecute}
               onSelectInvestigation={(id) => void openInvestigationWorkspace(id)}
+              onDeleteInvestigation={(id) => void handleDeleteInvestigation(id)}
               onViewAllHistory={() => setSection("history")}
             />
           )}
@@ -479,7 +541,9 @@ export function App() {
               investigations={investigations}
               loading={loadingList}
               executingIds={executingIds}
+              deletingIds={deletingIds}
               onSelectInvestigation={(id) => void openInvestigationWorkspace(id)}
+              onDeleteInvestigation={(id) => void handleDeleteInvestigation(id)}
               onNewInvestigation={() => setSection("new-investigation")}
             />
           )}

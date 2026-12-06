@@ -112,3 +112,28 @@ def test_invalid_request_handling(client: TestClient) -> None:
     )
     assert ftp_url.status_code == 422
     assert ftp_url.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_delete_investigation_and_not_found(client: TestClient) -> None:
+    created = client.post(
+        "/api/investigations",
+        json={"company_name": "DeleteMe Corp", "website_url": "https://deleteme.example.com"},
+    )
+    assert created.status_code == 201
+    inv_id = created.json()["id"]
+
+    delete_resp = client.delete(f"/api/investigations/{inv_id}")
+    assert delete_resp.status_code == 204
+    assert delete_resp.text == ""
+
+    get_after = client.get(f"/api/investigations/{inv_id}")
+    assert get_after.status_code == 404
+    assert get_after.json()["error"]["code"] == "INVESTIGATION_NOT_FOUND"
+
+    list_after = client.get("/api/investigations")
+    assert list_after.status_code == 200
+    assert list_after.json()["items"] == []
+
+    missing_delete = client.delete(f"/api/investigations/{inv_id}")
+    assert missing_delete.status_code == 404
+    assert missing_delete.json()["error"]["code"] == "INVESTIGATION_NOT_FOUND"

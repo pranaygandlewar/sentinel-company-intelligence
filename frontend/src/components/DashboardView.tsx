@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { HealthResponse, InvestigationSummary } from "../types/investigation";
 import { formatTimestamp } from "../utils/format";
+import { DeleteInvestigationButton } from "./DeleteInvestigationButton";
 import { InvestigationLaunchForm } from "./InvestigationLaunchForm";
 import { StatusBadge } from "./StatusBadge";
 
@@ -20,12 +21,14 @@ interface DashboardViewProps {
   loading: boolean;
   health: HealthResponse | null;
   executingIds: Set<string>;
+  deletingIds: Set<string>;
   onCreateAndExecute: (
     companyName: string,
     websiteUrl: string,
     additionalUrls: string[]
   ) => Promise<void>;
   onSelectInvestigation: (id: string) => void;
+  onDeleteInvestigation: (id: string) => void;
   onViewAllHistory: () => void;
 }
 
@@ -55,8 +58,10 @@ export function DashboardView({
   loading,
   health,
   executingIds,
+  deletingIds,
   onCreateAndExecute,
   onSelectInvestigation,
+  onDeleteInvestigation,
   onViewAllHistory,
 }: DashboardViewProps) {
   const recentInvestigations = investigations.slice(0, 6);
@@ -147,36 +152,49 @@ export function DashboardView({
             <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800/80 bg-obsidian-950/50">
               {recentInvestigations.map((inv) => {
                 const isRunning = executingIds.has(inv.id);
+                const isDeleting = deletingIds.has(inv.id);
                 return (
-                  <button
+                  <div
                     key={inv.id}
-                    type="button"
-                    onClick={() => onSelectInvestigation(inv.id)}
-                    className="flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-slate-800/40"
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-slate-800/40"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2.5">
-                        <span className="truncate text-sm font-medium text-slate-100">
-                          {inv.company_name}
-                        </span>
-                        <StatusBadge status={inv.status} />
-                        {isRunning && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-                        )}
+                    <button
+                      type="button"
+                      onClick={() => onSelectInvestigation(inv.id)}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2.5">
+                          <span className="truncate text-sm font-medium text-slate-100">
+                            {inv.company_name}
+                          </span>
+                          <StatusBadge status={inv.status} />
+                          {isRunning && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <Globe className="h-3 w-3 shrink-0" />
+                            {inv.website_url ?? "No website specified"}
+                          </span>
+                          <span>·</span>
+                          <span className="font-mono text-[11px]">
+                            {formatTimestamp(inv.created_at)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                        <span className="inline-flex items-center gap-1 truncate">
-                          <Globe className="h-3 w-3 shrink-0" />
-                          {inv.website_url ?? "No website specified"}
-                        </span>
-                        <span>·</span>
-                        <span className="font-mono text-[11px]">
-                          {formatTimestamp(inv.created_at)}
-                        </span>
-                      </div>
+                      <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-500" />
+                    </button>
+                    <div className="shrink-0">
+                      <DeleteInvestigationButton
+                        companyName={inv.company_name}
+                        isDeleting={isDeleting}
+                        disabled={isRunning}
+                        onConfirmDelete={() => onDeleteInvestigation(inv.id)}
+                      />
                     </div>
-                    <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-500" />
-                  </button>
+                  </div>
                 );
               })}
             </div>

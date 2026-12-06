@@ -114,6 +114,16 @@ class InvestigationService:
         return investigation, sources
 
     @staticmethod
+    def delete_investigation(
+        db: Session,
+        investigation_id: str,
+    ) -> None:
+        """Delete an investigation and all cascade-owned records."""
+        investigation = InvestigationService.get_investigation_by_id(db, investigation_id)
+        db.delete(investigation)
+        db.commit()
+
+    @staticmethod
     def get_investigation_report(
         db: Session,
         investigation_id: str,

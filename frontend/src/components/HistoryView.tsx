@@ -2,13 +2,16 @@ import { useMemo, useState } from "react";
 import { ArrowUpRight, Globe, Loader2, Search } from "lucide-react";
 import { InvestigationSummary } from "../types/investigation";
 import { formatTimestamp } from "../utils/format";
+import { DeleteInvestigationButton } from "./DeleteInvestigationButton";
 import { StatusBadge } from "./StatusBadge";
 
 interface HistoryViewProps {
   investigations: InvestigationSummary[];
   loading: boolean;
   executingIds: Set<string>;
+  deletingIds: Set<string>;
   onSelectInvestigation: (id: string) => void;
+  onDeleteInvestigation: (id: string) => void;
   onNewInvestigation: () => void;
 }
 
@@ -16,7 +19,9 @@ export function HistoryView({
   investigations,
   loading,
   executingIds,
+  deletingIds,
   onSelectInvestigation,
+  onDeleteInvestigation,
   onNewInvestigation,
 }: HistoryViewProps) {
   const [search, setSearch] = useState("");
@@ -87,12 +92,13 @@ export function HistoryView({
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Created</th>
                   <th className="px-4 py-3 font-medium">Completed</th>
-                  <th className="px-4 py-3 font-medium text-right">Workspace</th>
+                  <th className="px-4 py-3 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70 bg-obsidian-900/50">
                 {filtered.map((item) => {
                   const isRunning = executingIds.has(item.id);
+                  const isDeleting = deletingIds.has(item.id);
                   const completedDate =
                     item.status === "completed" ? formatTimestamp(item.updated_at) : "—";
                   return (
@@ -125,10 +131,18 @@ export function HistoryView({
                         {completedDate}
                       </td>
                       <td className="px-4 py-3.5 text-right">
-                        <span className="inline-flex items-center gap-1 text-cyan-400">
-                          Open
-                          <ArrowUpRight className="h-3.5 w-3.5" />
-                        </span>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <span className="inline-flex items-center gap-1 text-cyan-400">
+                            Open
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                          </span>
+                          <DeleteInvestigationButton
+                            companyName={item.company_name}
+                            isDeleting={isDeleting}
+                            disabled={isRunning}
+                            onConfirmDelete={() => onDeleteInvestigation(item.id)}
+                          />
+                        </div>
                       </td>
                     </tr>
                   );

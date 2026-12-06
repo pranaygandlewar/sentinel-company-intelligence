@@ -77,6 +77,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw await parseErrorResponse(response);
   }
 
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
   return (await response.json()) as T;
 }
 
@@ -108,6 +112,13 @@ export function getInvestigation(
   return request<InvestigationDetail>(
     `/api/investigations/${encodeURIComponent(investigationId)}`,
     { signal }
+  );
+}
+
+export function deleteInvestigation(investigationId: string): Promise<void> {
+  return request<void>(
+    `/api/investigations/${encodeURIComponent(investigationId)}`,
+    { method: "DELETE" }
   );
 }
 
