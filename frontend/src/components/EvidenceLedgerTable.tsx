@@ -71,6 +71,10 @@ export function EvidenceLedgerTable({
             const isExpanded = Boolean(expandedIds[record.id]);
             const supportCount = record.supporting_evidence?.length ?? 0;
             const conflictCount = record.contradicting_evidence?.length ?? 0;
+            const primaryPreview =
+              record.supporting_evidence?.[0]?.excerpt ||
+              record.contradicting_evidence?.[0]?.excerpt ||
+              record.evidence_excerpt;
 
             return (
               <Fragment key={record.id}>
@@ -97,6 +101,11 @@ export function EvidenceLedgerTable({
                   </td>
                   <td className="max-w-md px-4 py-3.5 text-slate-200">
                     <div className="font-medium leading-relaxed">{record.claim}</div>
+                    {!isExpanded && primaryPreview && (
+                      <p className="mt-1.5 line-clamp-2 border-l-2 border-slate-700 pl-2 text-[11px] italic leading-relaxed text-slate-400">
+                        &ldquo;{primaryPreview}&rdquo;
+                      </p>
+                    )}
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                       <span>{supportCount} supporting excerpt(s)</span>
                       {conflictCount > 0 && (
@@ -156,8 +165,8 @@ export function EvidenceLedgerTable({
 
                         {supportCount === 0 && conflictCount === 0 ? (
                           <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-200/90">
-                            No grounded supporting or contradicting excerpts were found in the
-                            retrieved sources. This claim remains unverified.
+                            No context-complete supporting or contradicting excerpts were
+                            grounded in the retrieved sources. This claim remains unverified.
                           </div>
                         ) : (
                           <div className="grid gap-3 md:grid-cols-2">
