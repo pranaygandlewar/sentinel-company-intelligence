@@ -97,9 +97,10 @@ def render_report_markdown(report: InvestigationReportResponse) -> str:
     lines.extend(["## 11. Sources and Evidence References", ""])
     if report.sources_and_evidence_references:
         for src in report.sources_and_evidence_references:
+            trunc_note = " **[TRUNCATED — partial document only]**" if src.is_truncated or src.retrieval_status == "truncated" else ""
             lines.append(
                 f"- **{src.page_title}** (`{src.source_id}`): {src.source_url} "
-                f"— status: `{src.retrieval_status}`"
+                f"— status: `{src.retrieval_status}`{trunc_note}"
             )
     else:
         lines.append("- No retrieved sources recorded.")

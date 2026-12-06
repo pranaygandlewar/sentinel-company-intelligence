@@ -1,5 +1,6 @@
 """Service layer for managing investigation lifecycle, events, and evidence."""
 
+import json
 from typing import Optional
 from sqlalchemy import asc, desc, select
 from sqlalchemy.orm import Session, selectinload
@@ -28,9 +29,13 @@ class InvestigationService:
         payload: InvestigationCreateRequest,
     ) -> Investigation:
         """Create and persist a new investigation in pending state."""
+        filtered_additional = [
+            url for url in payload.additional_urls if url != payload.website_url
+        ]
         investigation = Investigation(
             company_name=payload.company_name,
             website_url=payload.website_url,
+            additional_urls_json=json.dumps(filtered_additional),
             status=InvestigationStatus.PENDING.value,
         )
         db.add(investigation)

@@ -120,11 +120,11 @@ class InvestigationOrchestrator:
                 message=f"Investigation '{investigation_id}' is currently executing research.",
             )
 
-        if not investigation.website_url:
+        if not investigation.website_url and not investigation.additional_urls:
             raise SentinelAPIError(
                 status_code=400,
                 code="MISSING_WEBSITE_URL",
-                message="A valid website_url is required to run the Research Agent.",
+                message="A valid website_url or additional_urls is required to run the Research Agent.",
             )
 
         # Clear previously retrieved research sources, evidence, and report on re-run
@@ -142,6 +142,7 @@ class InvestigationOrchestrator:
 
         previous_status = investigation.status
         investigation.status = InvestigationStatus.RESEARCHING.value
+        investigation.error_code = None
         investigation.error_message = None
         db.add(
             InvestigationEvent(
@@ -164,10 +165,13 @@ class InvestigationOrchestrator:
                 {
                     "company_name": investigation.company_name,
                     "website_url": investigation.website_url,
+                    "additional_urls": investigation.additional_urls,
                 },
             )
             sources: list[RetrievedSourceData] = result.get("sources", [])
             agent_events: list[ResearchEventData] = result.get("events", [])
+            homepage_warning: Optional[str] = result.get("homepage_warning")
+            homepage_error_code: Optional[str] = result.get("homepage_error_code")
 
             for event in agent_events:
                 db.add(
@@ -177,6 +181,7 @@ class InvestigationOrchestrator:
                         event_type=event.event_type,
                         message=event.message,
                         source_url=event.source_url,
+                        details_json=json.dumps(event.details),
                         created_at=event.created_at,
                     )
                 )
@@ -199,12 +204,15 @@ class InvestigationOrchestrator:
                         content_hash=src.content_hash,
                         http_status=src.http_status,
                         retrieval_status=src.retrieval_status,
+                        is_truncated=src.is_truncated,
+                        bytes_retrieved=src.bytes_retrieved,
                         retrieved_at=src.retrieved_at,
                     )
                 )
 
             investigation.status = InvestigationStatus.RESEARCH_COMPLETED.value
-            investigation.error_message = None
+            investigation.error_code = homepage_error_code
+            investigation.error_message = homepage_warning
             db.add(
                 InvestigationEvent(
                     investigation_id=investigation.id,
@@ -212,7 +220,12 @@ class InvestigationOrchestrator:
                     event_type="research_completed",
                     message=(
                         f"Research completed with {len(sources)} source(s) persisted. "
-                        "Awaiting verification and analysis stages."
+                        + (
+                            f"Note: {homepage_warning} "
+                            if homepage_warning
+                            else ""
+                        )
+                        + "Awaiting verification and analysis stages."
                     ),
                     source_url=investigation.website_url,
                 )
@@ -232,13 +245,36 @@ class InvestigationOrchestrator:
                         event_type=event.event_type,
                         message=event.message,
                         source_url=event.source_url,
+                        details_json=json.dumps(event.details),
                         created_at=event.created_at,
                     )
                 )
                 events_added += 1
 
+            # Retain any valid sources already collected before failure
+            for src in exc.partial_sources:
+                db.add(
+                    ResearchSource(
+                        investigation_id=investigation.id,
+                        source_url=src.source_url,
+                        canonical_url=src.canonical_url,
+                        page_title=src.page_title,
+                        meta_description=src.meta_description,
+                        headings_json=json.dumps(src.headings),
+                        extracted_text=src.extracted_text,
+                        extracted_facts_json=json.dumps(src.extracted_facts),
+                        content_hash=src.content_hash,
+                        http_status=src.http_status,
+                        retrieval_status=src.retrieval_status,
+                        is_truncated=src.is_truncated,
+                        bytes_retrieved=src.bytes_retrieved,
+                        retrieved_at=src.retrieved_at,
+                    )
+                )
+
             error_text = str(exc)
             investigation.status = InvestigationStatus.FAILED.value
+            investigation.error_code = exc.error_code
             investigation.error_message = error_text
             db.add(
                 InvestigationEvent(
@@ -252,11 +288,12 @@ class InvestigationOrchestrator:
             events_added += 1
             db.commit()
             db.refresh(investigation)
-            return investigation, 0, events_added
+            return investigation, len(exc.partial_sources), events_added
 
         except Exception as exc:
             error_text = f"Unexpected research failure: {type(exc).__name__}."
             investigation.status = InvestigationStatus.FAILED.value
+            investigation.error_code = "unexpected_error"
             investigation.error_message = error_text
             db.add(
                 InvestigationEvent(
@@ -317,6 +354,7 @@ class InvestigationOrchestrator:
         )
         previous_status = investigation.status
         investigation.status = InvestigationStatus.VERIFYING.value
+        investigation.error_code = None
         investigation.error_message = None
         db.add(
             InvestigationEvent(
@@ -520,6 +558,7 @@ class InvestigationOrchestrator:
         )
         previous_status = investigation.status
         investigation.status = InvestigationStatus.ANALYZING.value
+        investigation.error_code = None
         investigation.error_message = None
         db.add(
             InvestigationEvent(

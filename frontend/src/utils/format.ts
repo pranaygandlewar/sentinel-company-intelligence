@@ -39,6 +39,65 @@ export function isValidHttpUrl(value: string): boolean {
   }
 }
 
+function canonicalComparableUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${path}${parsed.search}`;
+  } catch {
+    return rawUrl.trim();
+  }
+}
+
+export interface ParsedAdditionalUrlsResult {
+  validUrls: string[];
+  invalidUrls: string[];
+  duplicateCount: number;
+}
+
+export function parseAdditionalUrlsInput(
+  rawText: string,
+  primaryWebsiteUrl?: string
+): ParsedAdditionalUrlsResult {
+  const tokens = rawText
+    .split(/[\r\n,]+/)
+    .map((item) =>
+      item
+        .trim()
+        .replace(/^(?:\d+[.)]\s*|[-*•]\s+)/, "")
+        .trim()
+    )
+    .filter(Boolean);
+
+  const validUrls: string[] = [];
+  const invalidUrls: string[] = [];
+  const seen = new Set<string>();
+  let duplicateCount = 0;
+
+  const primaryCanonical = primaryWebsiteUrl
+    ? canonicalComparableUrl(primaryWebsiteUrl)
+    : null;
+
+  for (const token of tokens) {
+    const normalized = normalizeWebsiteInput(token);
+    if (!normalized || !isValidHttpUrl(normalized)) {
+      invalidUrls.push(token);
+      continue;
+    }
+
+    const canonical = canonicalComparableUrl(normalized);
+    if (seen.has(canonical) || (primaryCanonical && canonical === primaryCanonical)) {
+      duplicateCount += 1;
+      continue;
+    }
+
+    seen.add(canonical);
+    validUrls.push(normalized);
+  }
+
+  return { validUrls, invalidUrls, duplicateCount };
+}
+
 export function formatCategoryLabel(category: string): string {
   if (!category) return "General";
   return category

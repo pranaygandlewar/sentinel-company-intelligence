@@ -387,3 +387,435 @@ def test_run_without_website_url_returns_400_and_nonexistent_returns_404(
 
     missing_evidence = client.get("/api/investigations/does-not-exist/evidence")
     assert missing_evidence.status_code == 404
+
+
+def test_http_403_and_429_failures_report_structured_error_codes_and_generate_no_report(
+    client: TestClient,
+) -> None:
+    def handler_403(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(403, text="Forbidden by WAF", headers={"content-type": "text/html"})
+
+    inv_403 = client.post(
+        "/api/investigations",
+        json={"company_name": "WafProtected Corp", "website_url": "https://waf.example.com"},
+    ).json()["id"]
+
+    _wire_mock_orchestrator(client, httpx.MockTransport(handler_403))
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        exec_403 = client.post(f"/api/investigations/{inv_403}/execute")
+
+    assert exec_403.status_code == 200
+    data_403 = exec_403.json()
+    assert data_403["status"] == "failed"
+    assert data_403["error_code"] == "http_403_forbidden"
+    assert "403" in data_403["error_message"]
+    assert data_403["sources_retrieved"] == 0
+    assert data_403["claims_verified"] == 0
+    assert data_403["report_id"] is None
+
+    # No report or fabricated claims may exist
+    assert client.get(f"/api/investigations/{inv_403}/report").status_code == 404
+    ev_403 = client.get(f"/api/investigations/{inv_403}/evidence").json()
+    assert ev_403["total_sources"] == 0
+    assert ev_403["total_evidence_records"] == 0
+
+    # HTTP 429 Rate Limited
+    def handler_429(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404, text="Not Found")
+        return httpx.Response(429, text="Too Many Requests", headers={"content-type": "text/html"})
+
+    inv_429 = client.post(
+        "/api/investigations",
+        json={"company_name": "Throttled Corp", "website_url": "https://rate.example.com"},
+    ).json()["id"]
+
+    _wire_mock_orchestrator(client, httpx.MockTransport(handler_429))
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        run_429 = client.post(f"/api/investigations/{inv_429}/run")
+
+    assert run_429.status_code == 200
+    assert run_429.json()["status"] == "failed"
+    assert run_429.json()["error_code"] == "http_429_rate_limited"
+    assert "429" in run_429.json()["error_message"]
+
+
+def test_partial_research_success_when_homepage_403_but_additional_urls_accessible(
+    client: TestClient,
+) -> None:
+    about_html = """
+    <html>
+      <head><title>About EnterpriseCo</title></head>
+      <body>
+        <main>
+          <h1>About EnterpriseCo</h1>
+          <p>EnterpriseCo provides global cloud consulting and software engineering services.</p>
+        </main>
+      </body>
+    </html>
+    """
+    investors_html = """
+    <html>
+      <head><title>EnterpriseCo Investor Relations</title></head>
+      <body>
+        <main>
+          <h1>Investor Overview</h1>
+          <p>EnterpriseCo is publicly traded and serves clients in over 40 countries.</p>
+        </main>
+      </body>
+    </html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path or "/"
+        if path == "/robots.txt":
+            return httpx.Response(404, text="Not Found")
+        if host == "www.enterprise.example.com" and path == "/":
+            return httpx.Response(403, text="Access Denied", headers={"content-type": "text/html"})
+        if host == "www.enterprise.example.com" and path == "/about":
+            return httpx.Response(200, text=about_html, headers={"content-type": "text/html"})
+        if host == "investors.enterprise.example.com":
+            return httpx.Response(200, text=investors_html, headers={"content-type": "text/html"})
+        return httpx.Response(404, text="Not Found")
+
+    create_resp = client.post(
+        "/api/investigations",
+        json={
+            "company_name": "EnterpriseCo",
+            "website_url": "https://www.enterprise.example.com",
+            "additional_urls": [
+                "https://www.enterprise.example.com/about",
+                "https://investors.enterprise.example.com/overview",
+            ],
+        },
+    )
+    assert create_resp.status_code == 201
+    inv_id = create_resp.json()["id"]
+    assert len(create_resp.json()["additional_urls"]) == 2
+
+    _wire_mock_orchestrator(client, httpx.MockTransport(handler))
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        run_resp = client.post(f"/api/investigations/{inv_id}/run")
+
+    assert run_resp.status_code == 200
+    run_data = run_resp.json()
+    assert run_data["status"] == "research_completed"
+    assert run_data["sources_retrieved"] == 2
+    assert run_data["error_code"] == "http_403_forbidden"
+    assert "403" in run_data["error_message"]
+
+    evidence = client.get(f"/api/investigations/{inv_id}/evidence").json()
+    assert evidence["total_sources"] == 2
+    urls = [s["source_url"] for s in evidence["sources"]]
+    assert "https://www.enterprise.example.com/about" in urls
+    assert "https://investors.enterprise.example.com/overview" in urls
+
+    events = client.get(f"/api/investigations/{inv_id}/events").json()["events"]
+    assert any(
+        e["event_type"] == "page_failed" and "http_403_forbidden" in e["message"]
+        for e in events
+    )
+    assert any(e["event_type"] == "research_completed" for e in events)
+
+
+def test_complete_research_failure_and_partial_source_retention(
+    client: TestClient,
+) -> None:
+    # Complete failure across homepage + all additional URLs
+    def all_fail_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404, text="Not Found")
+        if request.url.path == "/missing":
+            return httpx.Response(404, text="Not Found", headers={"content-type": "text/html"})
+        return httpx.Response(403, text="Forbidden", headers={"content-type": "text/html"})
+
+    inv_fail = client.post(
+        "/api/investigations",
+        json={
+            "company_name": "BlockedEverywhere",
+            "website_url": "https://blocked.example.com",
+            "additional_urls": ["https://blocked.example.com/missing"],
+        },
+    ).json()["id"]
+
+    _wire_mock_orchestrator(client, httpx.MockTransport(all_fail_handler))
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        fail_resp = client.post(f"/api/investigations/{inv_fail}/run")
+
+    assert fail_resp.status_code == 200
+    assert fail_resp.json()["status"] == "failed"
+    assert fail_resp.json()["sources_retrieved"] == 0
+    assert fail_resp.json()["error_code"] == "http_403_forbidden"
+
+    # Partial source retention if ResearchAgentError carries partial_sources
+    from datetime import datetime, timezone
+    from app.agents.research_agent import ResearchAgentError, RetrievedSourceData
+
+    inv_partial = client.post(
+        "/api/investigations",
+        json={"company_name": "PartialCo", "website_url": "https://partial.example.com"},
+    ).json()["id"]
+
+    partial_src = RetrievedSourceData(
+        source_url="https://partial.example.com/about",
+        canonical_url="https://partial.example.com/about",
+        page_title="About PartialCo",
+        meta_description=None,
+        headings=["About"],
+        extracted_text="PartialCo collected text before interruption.",
+        extracted_facts=[],
+        content_hash="partial-hash-1",
+        http_status=200,
+        retrieval_status="retrieved",
+        retrieved_at=datetime.now(timezone.utc),
+    )
+
+    with patch(
+        "app.agents.orchestrator.ResearchAgent.run",
+        side_effect=ResearchAgentError(
+            "Subsequent page failed with HTTP 429.",
+            error_code="http_429_rate_limited",
+            partial_sources=[partial_src],
+        ),
+    ):
+        partial_resp = client.post(f"/api/investigations/{inv_partial}/run")
+
+    assert partial_resp.status_code == 200
+    assert partial_resp.json()["status"] == "failed"
+    assert partial_resp.json()["error_code"] == "http_429_rate_limited"
+    assert partial_resp.json()["sources_retrieved"] == 1
+    retained = client.get(f"/api/investigations/{inv_partial}/evidence").json()
+    assert retained["total_sources"] == 1
+    assert retained["sources"][0]["source_url"] == "https://partial.example.com/about"
+
+
+def test_structured_error_categories_for_dns_and_robots(client: TestClient) -> None:
+    # 1. DNS failure classification
+    inv_dns = client.post(
+        "/api/investigations",
+        json={"company_name": "MissingDnsCo", "website_url": "https://nonexistent.invalid.example"},
+    ).json()["id"]
+
+    with patch(
+        "app.core.url_security.socket.getaddrinfo",
+        side_effect=socket.gaierror("Name or service not known"),
+    ):
+        dns_resp = client.post(f"/api/investigations/{inv_dns}/run")
+
+    assert dns_resp.status_code == 200
+    assert dns_resp.json()["status"] == "failed"
+    assert dns_resp.json()["error_code"] == "dns_failure"
+
+    # 2. Robots.txt disallow classification
+    def robots_disallow_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /\n")
+        return httpx.Response(200, text="<html></html>")
+
+    inv_robots = client.post(
+        "/api/investigations",
+        json={"company_name": "RobotsStrictCo", "website_url": "https://strict.example.com"},
+    ).json()["id"]
+
+    _wire_mock_orchestrator(client, httpx.MockTransport(robots_disallow_handler))
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        robots_resp = client.post(f"/api/investigations/{inv_robots}/run")
+
+    assert robots_resp.status_code == 200
+    assert robots_resp.json()["status"] == "failed"
+    assert robots_resp.json()["error_code"] == "robots_disallowed"
+
+    # 3. SSRF in additional_urls rejected at creation time
+    ssrf_create = client.post(
+        "/api/investigations",
+        json={
+            "company_name": "SsrfExtraCo",
+            "website_url": "https://valid.example.com",
+            "additional_urls": ["http://169.254.169.254/latest/meta-data/"],
+        },
+    )
+    assert ssrf_create.status_code == 422
+    assert ssrf_create.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_additional_urls_persisted_and_one_failed_does_not_block_remaining(
+    client: TestClient,
+) -> None:
+    sec_html = """
+    <html>
+      <head><title>Infosys Form 20-F Filing</title></head>
+      <body>
+        <main>
+          <h1>Infosys Limited Form 20-F</h1>
+          <p>Infosys Limited provides digital services and consulting worldwide.</p>
+        </main>
+      </body>
+    </html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path or "/"
+        if path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        if host == "www.infosys.example.com":
+            return httpx.Response(403, text="Forbidden", headers={"content-type": "text/html"})
+        if host == "www.sec.example.gov":
+            return httpx.Response(200, text=sec_html, headers={"content-type": "text/html"})
+        return httpx.Response(404, text="Not Found")
+
+    payload = {
+        "company_name": "Infosys",
+        "website_url": "https://www.infosys.example.com/",
+        "additional_urls": [
+            "https://www.infosys.example.com/investors/",
+            "https://www.infosys.example.com/newsroom.html",
+            "https://www.sec.example.gov/Archives/edgar/data/1067491/infy-20260331.htm",
+        ],
+    }
+    create_resp = client.post("/api/investigations", json=payload)
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    inv_id = created["id"]
+    assert len(created["additional_urls"]) == 3
+
+    # Verify persisted via GET /api/investigations/{id}
+    detail = client.get(f"/api/investigations/{inv_id}").json()
+    assert detail["additional_urls"] == [
+        "https://www.infosys.example.com/investors",
+        "https://www.infosys.example.com/newsroom.html",
+        "https://www.sec.example.gov/Archives/edgar/data/1067491/infy-20260331.htm",
+    ]
+
+    _wire_mock_orchestrator(client, httpx.MockTransport(handler))
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        run_resp = client.post(f"/api/investigations/{inv_id}/run")
+
+    assert run_resp.status_code == 200
+    run_data = run_resp.json()
+    assert run_data["status"] == "research_completed"
+    assert run_data["sources_retrieved"] == 1
+
+    # Verify structured diagnostics emitted for homepage AND all 3 additional URLs
+    events = client.get(f"/api/investigations/{inv_id}/events").json()["events"]
+    attempt_events = [
+        e for e in events if e["event_type"] in {"page_failed", "page_retrieved"}
+    ]
+    attempted_urls = [e["details"].get("url") for e in attempt_events]
+    assert "https://www.infosys.example.com" in attempted_urls
+    assert "https://www.infosys.example.com/investors" in attempted_urls
+    assert "https://www.infosys.example.com/newsroom.html" in attempted_urls
+    assert (
+        "https://www.sec.example.gov/Archives/edgar/data/1067491/infy-20260331.htm"
+        in attempted_urls
+    )
+
+    for ev in attempt_events:
+        d = ev["details"]
+        assert "validation" in d
+        assert "robots_txt" in d
+        assert "fetch_attempted" in d
+        assert "http_status" in d
+        assert "error_code" in d
+
+
+def test_large_html_under_8mib_succeeds_and_oversized_html_truncates_or_rejects(
+    client: TestClient,
+) -> None:
+    # 1. Default 8 MiB limit retrieves a 3 MiB HTML document cleanly without truncation
+    default_settings = Settings(_env_file=None)
+    assert default_settings.research_max_response_bytes == 8_388_608
+
+    large_body = (
+        "<html><head><title>Large Filing</title></head><body><main><p>"
+        + ("Infosys consulting revenue grew steadily. " * 75_000)  # ~3.1 MB
+        + "</p></main></body></html>"
+    )
+    assert len(large_body.encode("utf-8")) > 2_097_152
+
+    inv_large = client.post(
+        "/api/investigations",
+        json={"company_name": "LargeHtmlCo", "website_url": "https://large.example.com"},
+    ).json()["id"]
+
+    def large_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404, text="Not Found")
+        return httpx.Response(200, text=large_body, headers={"content-type": "text/html"})
+
+    _wire_mock_orchestrator(
+        client,
+        httpx.MockTransport(large_handler),
+        settings=_make_settings(
+            research_max_response_bytes=8_388_608,
+            research_truncate_oversized_html=True,
+        ),
+    )
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        resp_large = client.post(f"/api/investigations/{inv_large}/run")
+
+    assert resp_large.status_code == 200
+    assert resp_large.json()["status"] == "research_completed"
+    ev_large = client.get(f"/api/investigations/{inv_large}/evidence").json()
+    assert ev_large["sources"][0]["is_truncated"] is False
+    assert ev_large["sources"][0]["retrieval_status"] == "retrieved"
+
+    # 2. Exceeding max_response_bytes with truncation enabled stores bounded truncated prefix
+    inv_trunc = client.post(
+        "/api/investigations",
+        json={"company_name": "TruncatedCo", "website_url": "https://trunc.example.com"},
+    ).json()["id"]
+
+    oversized_html = (
+        "<html><head><title>SEC 20-F Filing</title></head><body><main><p>"
+        + ("Annual report financial statement section. " * 200)
+        + "</p></main></body></html>"
+    )
+
+    def trunc_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404, text="Not Found")
+        return httpx.Response(200, text=oversized_html, headers={"content-type": "text/html"})
+
+    _wire_mock_orchestrator(
+        client,
+        httpx.MockTransport(trunc_handler),
+        settings=_make_settings(
+            research_max_response_bytes=1024,
+            research_truncate_oversized_html=True,
+        ),
+    )
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        resp_trunc = client.post(f"/api/investigations/{inv_trunc}/run")
+
+    assert resp_trunc.status_code == 200
+    assert resp_trunc.json()["status"] == "research_completed"
+    ev_trunc = client.get(f"/api/investigations/{inv_trunc}/evidence").json()
+    src_trunc = ev_trunc["sources"][0]
+    assert src_trunc["is_truncated"] is True
+    assert src_trunc["retrieval_status"] == "truncated"
+    assert src_trunc["bytes_retrieved"] <= 1024
+
+    # 3. Exceeding max_response_bytes with truncation disabled fails with response_too_large
+    inv_reject = client.post(
+        "/api/investigations",
+        json={"company_name": "RejectLargeCo", "website_url": "https://reject.example.com"},
+    ).json()["id"]
+
+    _wire_mock_orchestrator(
+        client,
+        httpx.MockTransport(trunc_handler),
+        settings=_make_settings(
+            research_max_response_bytes=1024,
+            research_truncate_oversized_html=False,
+        ),
+    )
+    with patch("app.core.url_security.socket.getaddrinfo", side_effect=_public_dns_addrinfo):
+        resp_reject = client.post(f"/api/investigations/{inv_reject}/run")
+
+    assert resp_reject.status_code == 200
+    assert resp_reject.json()["status"] == "failed"
+    assert resp_reject.json()["error_code"] == "response_too_large"

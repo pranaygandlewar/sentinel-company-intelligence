@@ -171,7 +171,9 @@ export function App() {
                   id: detail.id,
                   company_name: detail.company_name,
                   website_url: detail.website_url,
+                  additional_urls: detail.additional_urls ?? [],
                   status: detail.status,
+                  error_code: detail.error_code ?? null,
                   error_message: detail.error_message,
                   created_at: detail.created_at,
                   updated_at: detail.updated_at,
@@ -262,17 +264,20 @@ export function App() {
   );
 
   const handleCreateAndExecute = useCallback(
-    async (companyName: string, websiteUrl: string) => {
+    async (companyName: string, websiteUrl: string, additionalUrls: string[]) => {
       const created = await createInvestigation({
         company_name: companyName,
         website_url: websiteUrl,
+        additional_urls: additionalUrls,
       });
 
       const summary: InvestigationSummary = {
         id: created.id,
         company_name: created.company_name,
         website_url: created.website_url,
+        additional_urls: created.additional_urls ?? [],
         status: created.status,
+        error_code: created.error_code ?? null,
         error_message: created.error_message,
         created_at: created.created_at,
         updated_at: created.updated_at,

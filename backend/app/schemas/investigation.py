@@ -1,7 +1,7 @@
 """Pydantic schemas for investigations, evidence records, and reports."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.url_security import URLSecurityError, validate_and_normalize_url
@@ -24,6 +24,11 @@ class InvestigationCreateRequest(BaseModel):
         description="Optional official company website URL (http:// or https://).",
         examples=["https://www.anthropic.com"],
     )
+    additional_urls: List[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Optional additional public company URLs (e.g., About, Newsroom, Investor Relations).",
+    )
 
     @field_validator("company_name")
     @classmethod
@@ -45,6 +50,24 @@ class InvestigationCreateRequest(BaseModel):
             return validate_and_normalize_url(cleaned)
         except URLSecurityError as exc:
             raise ValueError(str(exc)) from exc
+
+    @field_validator("additional_urls")
+    @classmethod
+    def validate_additional_urls(cls, values: List[str]) -> List[str]:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            cleaned = (raw or "").strip()
+            if not cleaned:
+                continue
+            try:
+                norm = validate_and_normalize_url(cleaned)
+            except URLSecurityError as exc:
+                raise ValueError(f"Invalid additional URL '{cleaned}': {exc}") from exc
+            if norm not in seen:
+                seen.add(norm)
+                normalized.append(norm)
+        return normalized
 
 
 class EvidenceReferenceSchema(BaseModel):
@@ -95,7 +118,9 @@ class InvestigationSummaryResponse(BaseModel):
     id: str
     company_name: str
     website_url: Optional[str] = None
+    additional_urls: List[str] = Field(default_factory=list)
     status: InvestigationStatus
+    error_code: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -132,6 +157,8 @@ class ResearchSourceResponse(BaseModel):
     content_hash: str
     http_status: Optional[int] = None
     retrieval_status: str
+    is_truncated: bool = False
+    bytes_retrieved: Optional[int] = None
     error_detail: Optional[str] = None
     retrieved_at: datetime
 
@@ -147,6 +174,7 @@ class InvestigationEventResponse(BaseModel):
     event_type: str
     message: str
     source_url: Optional[str] = None
+    details: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
 
@@ -177,6 +205,7 @@ class InvestigationRunResponse(BaseModel):
     status: InvestigationStatus
     sources_retrieved: int
     events_recorded: int
+    error_code: Optional[str] = None
     error_message: Optional[str] = None
     updated_at: datetime
 
@@ -204,6 +233,7 @@ class ReportSourceReferenceSchema(BaseModel):
     source_url: str
     page_title: str
     retrieval_status: str
+    is_truncated: bool = False
     retrieved_at: Optional[datetime] = None
 
 
@@ -252,6 +282,7 @@ class InvestigationAnalyzeResponse(BaseModel):
     report_id: Optional[str] = None
     overall_confidence: Optional[float] = None
     events_recorded: int
+    error_code: Optional[str] = None
     error_message: Optional[str] = None
     updated_at: datetime
 
@@ -266,6 +297,7 @@ class InvestigationExecuteResponse(BaseModel):
     report_id: Optional[str] = None
     overall_confidence: Optional[float] = None
     events_recorded: int
+    error_code: Optional[str] = None
     error_message: Optional[str] = None
     updated_at: datetime
 

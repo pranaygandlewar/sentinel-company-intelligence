@@ -257,25 +257,37 @@ def _build_claim_extraction_prompt(
     serialized_sources = json.dumps(sources, ensure_ascii=False, indent=2)
     return (
         "You are SENTINEL's Evidence Verification Agent.\n"
-        "Analyze ONLY the persisted research sources below and extract discrete, verifiable factual claims "
+        "Analyze ONLY the persisted research sources below and extract atomic, verifiable factual claims "
         f"about the target company '{company_name}' (website: {website_url or 'N/A'}).\n\n"
         "Allowed claim categories:\n"
-        "- company_identity: Company identity, founding background, mission\n"
-        "- products_services: Products, platforms, and services offered\n"
-        "- business_activities: Core business operations and target customers\n"
+        "- company_identity: Company identity, corporate structure/subsidiaries, founding background, mission\n"
+        "- products_services: Specific products, platforms, and services offered\n"
+        "- business_activities: Business segments, core operations, and target industries/customers\n"
         "- leadership: Executives, founders, or leadership ONLY when explicitly named in sources\n"
-        "- locations: Headquarters, offices, or geographic regions explicitly stated\n"
+        "- locations: Headquarters, offices, jurisdictions, or geographic presence explicitly stated\n"
         "- technology: Technical capabilities, architecture, or integrations stated in sources\n"
-        "- milestones: Publicly stated company milestones, launches, or metrics\n\n"
-        "STRICT EVIDENCE RULES:\n"
-        "1. NEVER invent URLs, source IDs, excerpts, dates, leadership names, or external facts.\n"
-        "2. Every item in supporting_evidence and contradicting_evidence MUST reference an exact 'source_id' "
+        "- milestones: Publicly stated company milestones, launches, or audited metrics\n\n"
+        "CLAIM ATOMICITY & GRANULARITY RULES:\n"
+        "1. Extract ATOMIC, single-subject claims whenever possible. NEVER bundle distinct facts together "
+        "(for example, separate corporate subsidiaries, reportable business segments, products, and headquarters "
+        "into individual focused claims rather than one combined statement).\n"
+        "2. Do NOT claim that an entity is a 'segment' unless the source explicitly describes it as a segment; "
+        "do NOT merge subsidiaries and business segments into a single claim unless the exact excerpt proves both.\n\n"
+        "STRICT EVIDENCE & EXCERPT QUALITY RULES:\n"
+        "3. NEVER invent URLs, source IDs, excerpts, dates, leadership names, or external facts.\n"
+        "4. Every item in supporting_evidence and contradicting_evidence MUST reference an exact 'source_id' "
         "from the provided sources and include an EXACT verbatim substring 'excerpt' copied from that source.\n"
-        "3. Do NOT treat assumptions or general world knowledge as evidence.\n"
-        "4. If two sources conflict on a claim, include BOTH supporting_evidence and contradicting_evidence and set verdict to CONTRADICTED.\n"
-        "5. If a claim lacks sufficient direct evidence in the sources, leave evidence arrays empty and set verdict to UNVERIFIED.\n"
-        "6. Set confidence_score between 0.0 and 1.0 reflecting evidence quality and consistency.\n"
-        "7. Return strictly valid JSON matching the required schema.\n\n"
+        "5. NEVER cite raw XBRL taxonomy identifiers/QNames (such as 'infy:...Member' or 'ifrs-full:...'), "
+        "isolated entity names, bare numbers, or contextless fragments as evidence excerpts.\n"
+        "6. Every excerpt MUST be a complete natural-language sentence, self-contained clause, or full "
+        "header-paired table row (for example 'Subsidiary: EdgeVerve Systems Limited | Ownership: 100%') "
+        "containing enough surrounding context to independently verify the entire claim.\n"
+        "7. For compound claims asserting multiple entities or assertions, mark verdict as SUPPORTED ONLY if "
+        "the cited verbatim excerpts directly prove EVERY part of the claim; otherwise mark UNVERIFIED.\n"
+        "8. If two sources conflict on a claim, include BOTH supporting_evidence and contradicting_evidence and set verdict to CONTRADICTED.\n"
+        "9. If a claim lacks sufficient direct, context-complete evidence in the sources, leave evidence arrays empty and set verdict to UNVERIFIED.\n"
+        "10. Set confidence_score between 0.0 and 1.0 reflecting evidence quality and consistency.\n"
+        "11. Return strictly valid JSON matching the required schema.\n\n"
         f"PERSISTED RESEARCH SOURCES:\n{serialized_sources}"
     )
 
@@ -331,24 +343,22 @@ class GeminiService:
                 latency_ms=_elapsed_ms(start_time),
                 timestamp=_utc_now(),
             )
-        except Exception:
+        except Exception as exc:
             return AIHealthResponse(
                 status=AIConnectivityStatus.PROVIDER_ERROR,
                 model=model,
-                message="Gemini API request failed due to a provider or network error.",
+                message=f"Gemini API request failed ({type(exc).__name__}).",
                 latency_ms=_elapsed_ms(start_time),
                 timestamp=_utc_now(),
             )
 
         latency_ms = _elapsed_ms(start_time)
-        has_output = bool(
-            getattr(response, "text", None) or getattr(response, "candidates", None)
-        )
-        if not has_output:
+        text = getattr(response, "text", None)
+        if not text or not str(text).strip():
             return AIHealthResponse(
                 status=AIConnectivityStatus.PROVIDER_ERROR,
                 model=model,
-                message="Gemini API returned an empty response.",
+                message="Gemini API returned an empty health check response.",
                 latency_ms=latency_ms,
                 timestamp=_utc_now(),
             )

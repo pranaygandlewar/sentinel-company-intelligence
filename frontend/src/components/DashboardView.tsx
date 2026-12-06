@@ -20,7 +20,11 @@ interface DashboardViewProps {
   loading: boolean;
   health: HealthResponse | null;
   executingIds: Set<string>;
-  onCreateAndExecute: (companyName: string, websiteUrl: string) => Promise<void>;
+  onCreateAndExecute: (
+    companyName: string,
+    websiteUrl: string,
+    additionalUrls: string[]
+  ) => Promise<void>;
   onSelectInvestigation: (id: string) => void;
   onViewAllHistory: () => void;
 }

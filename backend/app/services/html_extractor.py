@@ -1,10 +1,10 @@
-"""HTML parsing, boilerplate removal, fact extraction, and relevant-page discovery."""
+"""HTML parsing, boilerplate/XBRL removal, table serialization, fact extraction, and link discovery."""
 
 from dataclasses import dataclass, field
 import hashlib
 import re
 from urllib.parse import urljoin, urlparse
-from bs4 import BeautifulSoup, Comment
+from bs4 import BeautifulSoup, Comment, Tag
 
 from app.core.url_security import (
     URLSecurityError,
@@ -64,18 +64,42 @@ _LOW_PRIORITY_KEYWORDS = (
     "feed",
 )
 
-_NOISE_TAGS = (
-    "script",
-    "style",
-    "noscript",
-    "svg",
-    "iframe",
-    "nav",
-    "header",
-    "footer",
-    "aside",
-    "form",
+_NOISE_TAGS = frozenset(
+    {
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "iframe",
+        "nav",
+        "header",
+        "footer",
+        "aside",
+        "form",
+    }
 )
+
+_HIDDEN_XBRL_TAGS = frozenset(
+    {
+        "ix:header",
+        "ix:hidden",
+        "ix:resources",
+        "ix:references",
+        "ix:relationship",
+        "ix:footnote",
+        "ix:exclude",
+    }
+)
+
+_HIDDEN_XBRL_PREFIXES = ("xbrli:", "xbrldi:", "link:", "xl:")
+
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+    re.IGNORECASE,
+)
+
+_XBRL_QNAME_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9._-]{1,24}):([A-Za-z][A-Za-z0-9._-]{2,})\b")
+_NON_XBRL_SCHEMES = frozenset({"http", "https", "ftp", "mailto", "tel"})
 
 
 @dataclass(slots=True)
@@ -104,6 +128,202 @@ def _clean_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _is_raw_xbrl_line(text: str) -> bool:
+    """Return True if a line is predominantly raw XBRL QNames / taxonomy identifiers."""
+    matches = [
+        m
+        for m in _XBRL_QNAME_RE.finditer(text)
+        if m.group(1).lower() not in _NON_XBRL_SCHEMES
+    ]
+    if not matches:
+        return False
+
+    # Strip matched taxonomy QNames and check whether meaningful natural-language prose remains.
+    remainder = text
+    for match in reversed(matches):
+        remainder = remainder[: match.start()] + " " + remainder[match.end() :]
+    alpha_words = re.findall(r"[A-Za-z]{2,}", remainder)
+    return len(alpha_words) < 3
+
+
+def _strip_hidden_and_noise_nodes(soup: BeautifulSoup) -> None:
+    """Remove boilerplate, hidden CSS/ARIA elements, and hidden Inline XBRL metadata."""
+    for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+        comment.extract()
+
+    for node in list(soup.find_all(True)):
+        if getattr(node, "attrs", None) is None:
+            continue
+
+        tag_name = (node.name or "").lower()
+        if (
+            tag_name in _NOISE_TAGS
+            or tag_name in _HIDDEN_XBRL_TAGS
+            or tag_name.startswith(_HIDDEN_XBRL_PREFIXES)
+        ):
+            node.decompose()
+            continue
+
+        if str(node.get("aria-hidden", "")).lower() == "true" or node.has_attr("hidden"):
+            node.decompose()
+            continue
+
+        if str(node.get("role", "")).lower() == "navigation":
+            node.decompose()
+            continue
+
+        style_val = str(node.get("style") or "")
+        if style_val and _HIDDEN_STYLE_RE.search(style_val):
+            node.decompose()
+
+
+def _direct_table_rows(table: Tag) -> list[Tag]:
+    """Return <tr> elements owned directly by `table`, excluding nested tables."""
+    rows: list[Tag] = []
+    for tr in table.find_all("tr"):
+        parent_table = tr.find_parent("table")
+        if parent_table is table:
+            rows.append(tr)
+    return rows
+
+
+def _row_cells(tr: Tag) -> list[tuple[str, bool]]:
+    """Extract cleaned (text, is_header_cell) tuples for direct cells of a table row."""
+    cells: list[tuple[str, bool]] = []
+    for cell in tr.find_all(["th", "td"], recursive=False):
+        text = _clean_whitespace(cell.get_text(" ", strip=True))
+        is_th = (cell.name or "").lower() == "th"
+        colspan_raw = cell.get("colspan")
+        repeat = 1
+        if colspan_raw is not None:
+            try:
+                parsed_span = int(str(colspan_raw).strip())
+                if 1 < parsed_span <= 8:
+                    repeat = parsed_span
+            except ValueError:
+                repeat = 1
+        cells.append((text, is_th))
+        for _ in range(repeat - 1):
+            cells.append((text if is_th else "", is_th))
+    return cells
+
+
+def _is_meaningful_cell(value: str) -> bool:
+    if not value:
+        return False
+    if value in {"-", "--", "—", "–", "N/A", "n/a", "*", "(", ")", "%", "$"}:
+        return False
+    return bool(re.search(r"[A-Za-z0-9]", value))
+
+
+def _looks_like_header_row(row: list[tuple[str, bool]]) -> bool:
+    non_empty = [txt for txt, _ in row if _is_meaningful_cell(txt)]
+    if len(non_empty) < 2:
+        return False
+    if all(is_th for txt, is_th in row if _is_meaningful_cell(txt)):
+        return True
+    # Styled <td> header rows typically contain short, non-sentence column titles
+    return all(len(txt) <= 65 and not txt.endswith(".") for txt in non_empty)
+
+
+def _format_tables_in_soup(soup: BeautifulSoup, content_root: Tag) -> None:
+    """Serialize structured HTML tables into header-paired text lines in-place."""
+    for table in reversed(list(content_root.find_all("table"))):
+        if getattr(table, "attrs", None) is None:
+            continue
+
+        direct_rows = _direct_table_rows(table)
+        parsed_rows: list[tuple[Tag, list[tuple[str, bool]]]] = []
+        for tr in direct_rows:
+            cells = _row_cells(tr)
+            if any(_is_meaningful_cell(txt) for txt, _ in cells):
+                parsed_rows.append((tr, cells))
+
+        if len(parsed_rows) < 2:
+            continue
+
+        # Support 2-column key-value tables where each row uses <th>Key</th><td>Value</td>
+        if all(
+            len([c for c in cells if _is_meaningful_cell(c[0])]) == 2
+            and cells[0][1]
+            and not cells[1][1]
+            for _, cells in parsed_rows
+        ):
+            kv_lines = [
+                f"{cells[0][0]}: {cells[1][0]}"
+                for _, cells in parsed_rows
+                if _is_meaningful_cell(cells[0][0]) and _is_meaningful_cell(cells[1][0])
+            ]
+            if kv_lines:
+                replacement = soup.new_tag("div")
+                for line in kv_lines:
+                    p_tag = soup.new_tag("p")
+                    p_tag.string = line
+                    replacement.append(p_tag)
+                table.replace_with(replacement)
+            continue
+
+        thead_rows = [
+            cells
+            for tr, cells in parsed_rows
+            if tr.find_parent("thead") is not None and tr.find_parent("table") is table
+        ]
+
+        header_row: list[tuple[str, bool]] | None = None
+        body_start_idx = 0
+        if thead_rows:
+            header_row = thead_rows[-1]
+            body_start_idx = sum(
+                1 for tr, _ in parsed_rows if tr.find_parent("thead") is not None
+            )
+        elif _looks_like_header_row(parsed_rows[0][1]):
+            header_row = parsed_rows[0][1]
+            body_start_idx = 1
+
+        if header_row is None or body_start_idx >= len(parsed_rows):
+            continue
+
+        headers = [txt for txt, _ in header_row]
+        meaningful_headers = [h for h in headers if _is_meaningful_cell(h)]
+        if len(meaningful_headers) < 2:
+            continue
+
+        formatted_lines: list[str] = []
+        caption = table.find("caption")
+        if caption and caption.find_parent("table") is table:
+            caption_text = _clean_whitespace(caption.get_text(" ", strip=True))
+            if caption_text and not _is_raw_xbrl_line(caption_text):
+                formatted_lines.append(caption_text)
+
+        for _, row_cells in parsed_rows[body_start_idx:]:
+            # Re-check multi-row header repetition inside tbody
+            if row_cells == header_row:
+                continue
+
+            parts: list[str] = []
+            for idx, (val, _) in enumerate(row_cells):
+                if not _is_meaningful_cell(val):
+                    continue
+                if _is_raw_xbrl_line(val):
+                    continue
+                col_header = headers[idx] if idx < len(headers) else ""
+                if _is_meaningful_cell(col_header) and col_header.lower() != val.lower():
+                    parts.append(f"{col_header}: {val}")
+                else:
+                    parts.append(val)
+
+            if len(parts) >= 2:
+                formatted_lines.append(" | ".join(parts))
+
+        if formatted_lines:
+            replacement = soup.new_tag("div")
+            for line in formatted_lines:
+                p_tag = soup.new_tag("p")
+                p_tag.string = line
+                replacement.append(p_tag)
+            table.replace_with(replacement)
+
+
 def _score_link(normalized_url: str, anchor_text: str) -> int:
     parsed = urlparse(normalized_url)
     path_lower = parsed.path.lower()
@@ -120,7 +340,6 @@ def _score_link(normalized_url: str, anchor_text: str) -> int:
         elif any(kw in text_lower for kw in keywords):
             score += int(weight * 0.8)
 
-    # Slightly prefer concise top-level paths over deeply nested paths
     depth = len([seg for seg in parsed.path.split("/") if seg])
     score -= min(depth * 3, 15)
     return score
@@ -177,7 +396,7 @@ def extract_html_content(
     *,
     max_extracted_chars: int = 20_000,
 ) -> ExtractedPageContent:
-    """Extract clean metadata, headings, text, grounded facts, and prioritized links."""
+    """Extract clean metadata, headings, table-aware text, grounded facts, and links."""
     soup = BeautifulSoup(html or "", "html.parser")
 
     # Discover navigation & page links before stripping nav/header/footer elements
@@ -201,56 +420,43 @@ def extract_html_content(
         if cleaned_meta:
             meta_description = cleaned_meta[:600]
 
-    # Remove comments and non-content boilerplate tags
-    for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
-        comment.extract()
-
-    for tag_name in _NOISE_TAGS:
-        for node in soup.find_all(tag_name):
-            node.decompose()
-
-    for hidden in soup.find_all(attrs={"aria-hidden": "true"}):
-        hidden.decompose()
-    for nav_role in soup.find_all(attrs={"role": "navigation"}):
-        nav_role.decompose()
+    # Strip boilerplate, CSS-hidden nodes, and Inline XBRL hidden header/taxonomy blocks
+    _strip_hidden_and_noise_nodes(soup)
 
     content_root = soup.find("main") or soup.find("article")
     if content_root is None or len(_clean_whitespace(content_root.get_text(" ", strip=True))) < 80:
         content_root = soup.body or soup
 
-    # Extract unique headings (resilient to unclosed heading tags swallowing block children)
+    # Convert structured tables into readable Header: Value lines while preserving surrounding context
+    _format_tables_in_soup(soup, content_root)
+
+    # Extract deduplicated headings
     headings: list[str] = []
     seen_headings: set[str] = set()
-    block_children = {"p", "div", "section", "article", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6"}
-    for h_tag in content_root.find_all(["h1", "h2", "h3"]):
-        if h_tag.find(block_children) is not None:
-            # Only take text up to the first block child
-            direct_parts: list[str] = []
-            for child in h_tag.contents:
-                if getattr(child, "name", None) in block_children:
-                    break
-                direct_parts.append(
-                    child.get_text(" ", strip=True) if hasattr(child, "get_text") else str(child)
-                )
-            h_text = _clean_whitespace(" ".join(direct_parts))
-        else:
-            h_text = _clean_whitespace(h_tag.get_text(" ", strip=True))
-        if h_text and h_text.lower() not in seen_headings:
-            seen_headings.add(h_text.lower())
-            headings.append(h_text[:200])
+    for heading_tag in content_root.find_all(["h1", "h2", "h3"]):
+        text = _clean_whitespace(heading_tag.get_text(" ", strip=True))
+        if 2 <= len(text) <= 200 and not _is_raw_xbrl_line(text):
+            key = text.lower()
+            if key not in seen_headings:
+                seen_headings.add(key)
+                headings.append(text)
             if len(headings) >= 25:
                 break
 
     if not title_text and headings:
         title_text = headings[0]
 
-    # Extract meaningful text blocks and deduplicate repeated lines
+    # Extract meaningful text blocks, filtering XBRL identifier lines & duplicates
     raw_text = content_root.get_text(separator="\n")
     lines: list[str] = []
     seen_lines: set[str] = set()
     for raw_line in raw_text.splitlines():
         cleaned = _clean_whitespace(raw_line)
         if len(cleaned) < 2:
+            continue
+        if re.fullmatch(r"[\W_]+", cleaned):
+            continue
+        if _is_raw_xbrl_line(cleaned):
             continue
         if cleaned.lower() in seen_lines:
             continue
@@ -259,15 +465,17 @@ def extract_html_content(
 
     extracted_text = "\n".join(lines)[:max_extracted_chars].strip()
 
-    # Extract strictly verbatim factual snippets from paragraphs/list items & meta description
+    # Extract strictly verbatim factual snippets from paragraphs/list items/table rows & meta description
     facts: list[str] = []
     seen_facts: set[str] = set()
-    if meta_description:
+    if meta_description and not _is_raw_xbrl_line(meta_description):
         facts.append(meta_description)
         seen_facts.add(meta_description.lower())
 
     for block in content_root.find_all(["p", "li"]):
         sentence_text = _clean_whitespace(block.get_text(" ", strip=True))
+        if _is_raw_xbrl_line(sentence_text):
+            continue
         if 40 <= len(sentence_text) <= 320 and sentence_text.lower() not in seen_facts:
             seen_facts.add(sentence_text.lower())
             facts.append(sentence_text)

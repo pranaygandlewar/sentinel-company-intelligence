@@ -363,6 +363,16 @@ def validate_analysis_report_output(
             gaps.append(unv_note)
             seen_gaps.add(unv_note.lower())
 
+    for src in sources:
+        if src.is_truncated or src.retrieval_status == "truncated":
+            trunc_note = (
+                f"Source '{src.source_url}' was truncated at the response-size limit; "
+                "only the retrieved prefix was reviewed."
+            )
+            if trunc_note.lower() not in seen_gaps:
+                gaps.append(trunc_note)
+                seen_gaps.add(trunc_note.lower())
+
     # Deterministic source references from persisted ResearchSource records
     source_refs = [
         {
@@ -370,6 +380,7 @@ def validate_analysis_report_output(
             "source_url": src.source_url,
             "page_title": src.page_title or src.source_url,
             "retrieval_status": src.retrieval_status,
+            "is_truncated": bool(src.is_truncated or src.retrieval_status == "truncated"),
             "retrieved_at": src.retrieved_at.isoformat() if src.retrieved_at else None,
         }
         for src in sources

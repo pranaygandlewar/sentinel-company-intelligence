@@ -58,7 +58,9 @@ def create_investigation(
         id=investigation.id,
         company_name=investigation.company_name,
         website_url=investigation.website_url,
+        additional_urls=investigation.additional_urls,
         status=investigation.status,
+        error_code=investigation.error_code,
         error_message=investigation.error_message,
         created_at=investigation.created_at,
         updated_at=investigation.updated_at,
@@ -92,6 +94,7 @@ async def run_investigation(
         status=investigation.status,
         sources_retrieved=sources_retrieved,
         events_recorded=events_recorded,
+        error_code=investigation.error_code,
         error_message=investigation.error_message,
         updated_at=investigation.updated_at,
     )
@@ -159,6 +162,7 @@ async def execute_investigation_pipeline(
         report_id=report_record.id if report_record else None,
         overall_confidence=report_record.overall_confidence if report_record else None,
         events_recorded=summary["events_recorded"],
+        error_code=investigation.error_code,
         error_message=investigation.error_message,
         updated_at=investigation.updated_at,
     )

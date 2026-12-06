@@ -39,7 +39,7 @@ class VerificationAgentError(Exception):
         self.events = events or []
 
 
-_MAX_CHARS_PER_SOURCE_IN_PROMPT = 6_000
+_MAX_CHARS_PER_SOURCE_IN_PROMPT = 20_000
 
 
 class VerificationAgent(BaseAgent):
@@ -120,15 +120,20 @@ class VerificationAgent(BaseAgent):
             )
             raise VerificationAgentError(str(exc), events=events) from exc
 
-        if validation_report.rejected_references > 0 or validation_report.rejected_claims > 0:
+        if (
+            validation_report.rejected_references > 0
+            or validation_report.rejected_claims > 0
+            or validation_report.downgraded_claims > 0
+        ):
             events.append(
                 VerificationEventData(
                     stage=self.stage.value,
                     event_type="evidence_sanitized",
                     message=(
                         f"Deterministic validator discarded {validation_report.rejected_references} "
-                        f"ungrounded source reference(s) and {validation_report.rejected_claims} "
-                        "malformed claim(s)."
+                        f"ungrounded/non-semantic source reference(s), {validation_report.rejected_claims} "
+                        f"malformed claim(s), and downgraded {validation_report.downgraded_claims} "
+                        "semantically unsupported claim(s)."
                     ),
                     source_url=website_url,
                 )
@@ -150,4 +155,5 @@ class VerificationAgent(BaseAgent):
             "events": events,
             "rejected_references": validation_report.rejected_references,
             "rejected_claims": validation_report.rejected_claims,
+            "downgraded_claims": validation_report.downgraded_claims,
         }

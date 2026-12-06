@@ -9,6 +9,10 @@ class URLSecurityError(ValueError):
     """Raised when a URL fails syntax validation or SSRF security checks."""
 
 
+class DNSResolutionError(URLSecurityError):
+    """Raised when DNS resolution fails for a target hostname."""
+
+
 _BLOCKED_HOSTNAMES = frozenset(
     {
         "localhost",
@@ -133,10 +137,10 @@ def validate_url_with_dns(raw_url: str) -> str:
     try:
         addr_info = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise URLSecurityError(f"DNS resolution failed for host '{hostname}'.") from exc
+        raise DNSResolutionError(f"DNS resolution failed for host '{hostname}'.") from exc
 
     if not addr_info:
-        raise URLSecurityError(f"DNS returned no addresses for host '{hostname}'.")
+        raise DNSResolutionError(f"DNS returned no addresses for host '{hostname}'.")
 
     for _, _, _, _, sockaddr in addr_info:
         resolved_ip = str(sockaddr[0])

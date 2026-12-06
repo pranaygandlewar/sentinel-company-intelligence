@@ -95,6 +95,82 @@ function getStageState(
   return "awaiting";
 }
 
+function getReadableFailureExplanation(
+  errorCode: string | null | undefined,
+  errorMessage: string | null | undefined
+): { title: string; detail: string } {
+  const code = (errorCode || "").toLowerCase();
+  const msg = errorMessage || "";
+
+  if (code === "http_403_forbidden" || msg.includes("403")) {
+    return {
+      title: "Target Website Denied Automated Access (HTTP 403 Forbidden)",
+      detail:
+        "The target website blocked automated retrieval (for example, via a web application firewall or bot-protection policy). SENTINEL strictly respects website access controls and does not bypass restrictions. Try supplying additional publicly accessible company URLs (such as an About, Newsroom, or Investor Relations page) when creating a new investigation.",
+    };
+  }
+  if (code === "http_401_unauthorized" || msg.includes("401")) {
+    return {
+      title: "Authentication Required (HTTP 401 Unauthorized)",
+      detail:
+        "The target resource requires authentication. SENTINEL only investigates publicly accessible pages and does not bypass login gates.",
+    };
+  }
+  if (code === "http_429_rate_limited" || msg.includes("429")) {
+    return {
+      title: "Rate Limited by Target Website (HTTP 429)",
+      detail:
+        "The target server throttled incoming requests. Wait briefly before retrying or supply specific public subpage URLs.",
+    };
+  }
+  if (code === "http_404_not_found" || msg.includes("404")) {
+    return {
+      title: "Target Page Not Found (HTTP 404)",
+      detail:
+        "The supplied URL returned HTTP 404 Not Found. Verify the domain and path or provide valid public company URLs.",
+    };
+  }
+  if (code === "connection_timeout") {
+    return {
+      title: "Connection Timed Out",
+      detail:
+        "The target website did not respond within the configured timeout window.",
+    };
+  }
+  if (code === "dns_failure") {
+    return {
+      title: "Domain Resolution Failed",
+      detail:
+        "Could not resolve the target domain name via DNS. Check the website URL for typos.",
+    };
+  }
+  if (code === "robots_disallowed") {
+    return {
+      title: "Disallowed by Target robots.txt",
+      detail:
+        "The target website's robots.txt policy disallows automated crawling for the requested path. SENTINEL strictly honors robots.txt directives.",
+    };
+  }
+  if (code === "response_too_large") {
+    return {
+      title: "Response Exceeded Maximum Size Limit",
+      detail:
+        "The target document exceeded SENTINEL's bounded response-size limit without truncation enabled.",
+    };
+  }
+  if (code === "ssrf_blocked") {
+    return {
+      title: "Blocked by URL Security Policy",
+      detail:
+        "The target URL or resolved IP address points to a restricted, private, or internal network range.",
+    };
+  }
+  return {
+    title: "Investigation Execution Failed",
+    detail: msg || "An error occurred during pipeline execution.",
+  };
+}
+
 export function InvestigationWorkspace({
   investigation,
   sources,
@@ -189,7 +265,14 @@ export function InvestigationWorkspace({
     }
   }
 
-  const canRun = Boolean(investigation.website_url) && !isRunningStatus;
+  const canRun =
+    (Boolean(investigation.website_url) ||
+      (investigation.additional_urls?.length ?? 0) > 0) &&
+    !isRunningStatus;
+  const failureExplanation = getReadableFailureExplanation(
+    investigation.error_code,
+    executionError || investigation.error_message
+  );
   const runLabel =
     investigation.status === "completed"
       ? "Re-run Full Pipeline"
@@ -274,6 +357,24 @@ export function InvestigationWorkspace({
                 ID: {investigation.id}
               </span>
             </div>
+
+            {investigation.additional_urls && investigation.additional_urls.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                <span className="text-slate-500">Additional URLs:</span>
+                {investigation.additional_urls.map((extraUrl) => (
+                  <a
+                    key={extraUrl}
+                    href={extraUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-slate-800 bg-obsidian-950 px-2 py-0.5 text-cyan-400 hover:text-cyan-300"
+                  >
+                    {extraUrl}
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
@@ -321,12 +422,17 @@ export function InvestigationWorkspace({
             <div className="flex items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
               <div>
-                <div className="font-medium">Investigation execution encountered an error</div>
-                <div className="mt-0.5 text-rose-200/80">
-                  {executionError ||
-                    investigation.error_message ||
-                    "An error occurred during pipeline execution."}
+                <div className="font-semibold text-rose-100">
+                  {failureExplanation.title}
                 </div>
+                <div className="mt-1 leading-relaxed text-rose-200/90">
+                  {failureExplanation.detail}
+                </div>
+                {(executionError || investigation.error_message) && (
+                  <div className="mt-1.5 font-mono text-[11px] text-rose-300/80">
+                    Detail: {executionError || investigation.error_message}
+                  </div>
+                )}
               </div>
             </div>
             {canRun && (
@@ -341,7 +447,25 @@ export function InvestigationWorkspace({
           </div>
         )}
 
-        {!investigation.website_url && (
+        {investigation.status !== "failed" &&
+          !executionError &&
+          investigation.error_message && (
+            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div>
+                <div className="font-semibold text-amber-100">
+                  {failureExplanation.title}
+                </div>
+                <div className="mt-0.5 text-amber-200/90">
+                  {failureExplanation.detail} Retained {sources.length} valid source(s) from
+                  additional accessible URLs.
+                </div>
+              </div>
+            </div>
+          )}
+
+        {!investigation.website_url &&
+          (!investigation.additional_urls || investigation.additional_urls.length === 0) && (
           <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <span>
@@ -429,6 +553,30 @@ export function InvestigationWorkspace({
                     </span>
                   </div>
                   <p className="mt-1.5 leading-relaxed text-slate-300">{ev.message}</p>
+                  {ev.details && Object.keys(ev.details).length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                      {typeof ev.details.validation === "string" && (
+                        <span className="rounded border border-slate-800 bg-obsidian-900 px-1.5 py-0.5 text-slate-400">
+                          validation: {ev.details.validation}
+                        </span>
+                      )}
+                      {typeof ev.details.robots_txt === "string" && (
+                        <span className="rounded border border-slate-800 bg-obsidian-900 px-1.5 py-0.5 text-slate-400">
+                          robots: {ev.details.robots_txt}
+                        </span>
+                      )}
+                      {typeof ev.details.http_status === "number" && (
+                        <span className="rounded border border-slate-800 bg-obsidian-900 px-1.5 py-0.5 text-slate-300">
+                          HTTP {ev.details.http_status}
+                        </span>
+                      )}
+                      {typeof ev.details.error_code === "string" && (
+                        <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-rose-300">
+                          {ev.details.error_code}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {ev.source_url && (
                     <a
                       href={ev.source_url}
@@ -528,8 +676,16 @@ export function InvestigationWorkspace({
                             <ExternalLink className="h-3 w-3 shrink-0" />
                           </a>
                         </div>
-                        <span className="shrink-0 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                          {src.retrieval_status}
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                            src.is_truncated || src.retrieval_status === "truncated"
+                              ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                              : "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
+                          }`}
+                        >
+                          {src.is_truncated || src.retrieval_status === "truncated"
+                            ? "truncated (partial)"
+                            : src.retrieval_status}
                           {src.http_status ? ` · ${src.http_status}` : ""}
                         </span>
                       </div>
@@ -837,7 +993,11 @@ export function InvestigationWorkspace({
                           </a>
                         </div>
                         <span className="shrink-0 font-mono text-[10px] text-slate-500">
-                          {src.retrieval_status}
+                          {src.is_truncated || src.retrieval_status === "truncated" ? (
+                            <span className="text-amber-300">truncated (partial)</span>
+                          ) : (
+                            src.retrieval_status
+                          )}
                         </span>
                       </li>
                     ))}

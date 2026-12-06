@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     # Research Agent configuration & limits
     research_max_pages: int = 8
     research_timeout_seconds: float = 10.0
-    research_max_response_bytes: int = 2_097_152  # 2 MiB
+    research_max_response_bytes: int = 8_388_608  # 8 MiB
+    research_truncate_oversized_html: bool = True
     research_max_redirects: int = 5
     research_max_extracted_chars: int = 20_000
     research_user_agent: str = "SENTINEL-ResearchAgent/0.2"

@@ -1,9 +1,24 @@
-import { FormEvent, useState } from "react";
-import { AlertCircle, ArrowRight, Building2, Globe, Loader2 } from "lucide-react";
-import { isValidHttpUrl, normalizeWebsiteInput } from "../utils/format";
+import { FormEvent, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Building2,
+  Globe,
+  Link2,
+  Loader2,
+} from "lucide-react";
+import {
+  isValidHttpUrl,
+  normalizeWebsiteInput,
+  parseAdditionalUrlsInput,
+} from "../utils/format";
 
 interface InvestigationLaunchFormProps {
-  onSubmit: (companyName: string, websiteUrl: string) => Promise<void>;
+  onSubmit: (
+    companyName: string,
+    websiteUrl: string,
+    additionalUrls: string[]
+  ) => Promise<void>;
   compact?: boolean;
 }
 
@@ -13,8 +28,19 @@ export function InvestigationLaunchForm({
 }: InvestigationLaunchFormProps) {
   const [companyName, setCompanyName] = useState("");
   const [websiteUrl, setWebsiteUrl] = useState("");
+  const [additionalUrlsText, setAdditionalUrlsText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const normalizedPrimary = useMemo(
+    () => normalizeWebsiteInput(websiteUrl),
+    [websiteUrl]
+  );
+
+  const parsedAdditional = useMemo(
+    () => parseAdditionalUrlsInput(additionalUrlsText, normalizedPrimary),
+    [additionalUrlsText, normalizedPrimary]
+  );
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -27,22 +53,29 @@ export function InvestigationLaunchForm({
       return;
     }
 
-    const normalizedUrl = normalizeWebsiteInput(websiteUrl);
-    if (!normalizedUrl) {
+    if (!normalizedPrimary) {
       setError("Enter the company's official website URL (e.g., https://company.com).");
       return;
     }
 
-    if (!isValidHttpUrl(normalizedUrl)) {
+    if (!isValidHttpUrl(normalizedPrimary)) {
       setError("Enter a valid public HTTP or HTTPS website URL (e.g., https://company.com).");
+      return;
+    }
+
+    if (parsedAdditional.invalidUrls.length > 0) {
+      setError(
+        `Invalid additional public URL(s): ${parsedAdditional.invalidUrls.join(", ")}. Enter valid HTTP or HTTPS URLs.`
+      );
       return;
     }
 
     setSubmitting(true);
     try {
-      await onSubmit(trimmedName, normalizedUrl);
+      await onSubmit(trimmedName, normalizedPrimary, parsedAdditional.validUrls);
       setCompanyName("");
       setWebsiteUrl("");
+      setAdditionalUrlsText("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create investigation.");
     } finally {
@@ -111,6 +144,49 @@ export function InvestigationLaunchForm({
             />
           </div>
         </div>
+      </div>
+
+      {/* Clearly visible Additional Public URLs section */}
+      <div className="mt-4 rounded-lg border border-slate-800/80 bg-obsidian-950/60 p-3.5">
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor="additional-urls-input"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200"
+          >
+            <Link2 className="h-3.5 w-3.5 text-cyan-400" />
+            Additional Public URLs <span className="text-slate-500">(optional)</span>
+          </label>
+          <div className="flex items-center gap-2 font-mono text-[11px]">
+            <span className="rounded border border-slate-800 bg-obsidian-900 px-2 py-0.5 text-cyan-300">
+              {parsedAdditional.validUrls.length} valid URL(s)
+            </span>
+            {parsedAdditional.duplicateCount > 0 && (
+              <span className="text-slate-500">
+                {parsedAdditional.duplicateCount} duplicate(s) removed
+              </span>
+            )}
+            {parsedAdditional.invalidUrls.length > 0 && (
+              <span className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-rose-300">
+                {parsedAdditional.invalidUrls.length} invalid
+              </span>
+            )}
+          </div>
+        </div>
+
+        <textarea
+          id="additional-urls-input"
+          rows={3}
+          value={additionalUrlsText}
+          onChange={(e) => setAdditionalUrlsText(e.target.value)}
+          placeholder={"https://company.com/about\nhttps://company.com/investors\nhttps://www.sec.gov/Archives/..."}
+          disabled={submitting}
+          className="w-full rounded-lg border border-slate-800 bg-obsidian-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-500/60 focus:outline-none focus:ring-1 focus:ring-cyan-500/40 disabled:opacity-60"
+        />
+        <p className="mt-1.5 text-[11px] text-slate-400">
+          Enter one public URL per line (numbered lists, bullets, and comma-separated URLs are
+          automatically parsed). Used alongside the homepage or as fallback if a homepage denies
+          automated access.
+        </p>
       </div>
 
       {error && (

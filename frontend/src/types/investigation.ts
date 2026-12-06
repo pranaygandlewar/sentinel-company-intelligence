@@ -46,6 +46,8 @@ export interface ResearchSource {
   content_hash: string;
   http_status: number | null;
   retrieval_status: string;
+  is_truncated?: boolean;
+  bytes_retrieved?: number | null;
   error_detail: string | null;
   retrieved_at: string;
 }
@@ -57,6 +59,7 @@ export interface InvestigationEvent {
   event_type: string;
   message: string;
   source_url: string | null;
+  details?: Record<string, unknown>;
   created_at: string;
 }
 
@@ -93,6 +96,7 @@ export interface ReportSourceReference {
   source_url: string;
   page_title: string;
   retrieval_status: string;
+  is_truncated?: boolean;
   retrieved_at: string | null;
 }
 
@@ -142,7 +146,9 @@ export interface InvestigationSummary {
   id: string;
   company_name: string;
   website_url: string | null;
+  additional_urls: string[];
   status: InvestigationStatus;
+  error_code: string | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;
@@ -161,6 +167,7 @@ export interface InvestigationListResponse {
 export interface CreateInvestigationPayload {
   company_name: string;
   website_url?: string | null;
+  additional_urls?: string[];
 }
 
 export interface InvestigationExecuteResponse {
@@ -171,6 +178,7 @@ export interface InvestigationExecuteResponse {
   report_id: string | null;
   overall_confidence: number | null;
   events_recorded: number;
+  error_code: string | null;
   error_message: string | null;
   updated_at: string;
 }

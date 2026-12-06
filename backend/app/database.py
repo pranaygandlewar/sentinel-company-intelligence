@@ -43,6 +43,12 @@ def init_db() -> None:
             }
             if "error_message" not in inv_columns:
                 conn.execute(text("ALTER TABLE investigations ADD COLUMN error_message TEXT"))
+            if "error_code" not in inv_columns:
+                conn.execute(text("ALTER TABLE investigations ADD COLUMN error_code VARCHAR(64)"))
+            if "additional_urls_json" not in inv_columns:
+                conn.execute(
+                    text("ALTER TABLE investigations ADD COLUMN additional_urls_json TEXT NOT NULL DEFAULT '[]'")
+                )
 
             ev_columns = {
                 row[1]
@@ -63,6 +69,28 @@ def init_db() -> None:
             if "verified_at" not in ev_columns:
                 conn.execute(
                     text("ALTER TABLE evidence_records ADD COLUMN verified_at DATETIME")
+                )
+
+            rs_columns = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(research_sources)")).fetchall()
+            }
+            if "is_truncated" not in rs_columns:
+                conn.execute(
+                    text("ALTER TABLE research_sources ADD COLUMN is_truncated BOOLEAN NOT NULL DEFAULT 0")
+                )
+            if "bytes_retrieved" not in rs_columns:
+                conn.execute(
+                    text("ALTER TABLE research_sources ADD COLUMN bytes_retrieved INTEGER")
+                )
+
+            evt_columns = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(investigation_events)")).fetchall()
+            }
+            if "details_json" not in evt_columns:
+                conn.execute(
+                    text("ALTER TABLE investigation_events ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'")
                 )
 
 
