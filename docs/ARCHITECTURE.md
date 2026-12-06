@@ -47,25 +47,25 @@ SENTINEL is built as a **modular monolithic backend** paired with a **decoupled 
 [Investigation Created: pending]
                |
                v
-  1. Research Agent (status: researching -> research_completed)  [Implemented in Phase 2B]
-     - Validates & normalizes target URL with SSRF/DNS/redirect guards
+  1. Research Agent (status: researching -> research_completed)  [Phase 2B / 2F / 2G]
+     - Validates & normalizes target URL and additional_urls with SSRF/DNS/redirect guards
      - Checks robots.txt directives
-     - Retrieves homepage & prioritizes About/Company/Products/Services/Solutions/Team/Contact pages
-     - Extracts metadata, headings, clean text & verbatim facts into research_sources
+     - Retrieves homepage, explicitly supplied additional URLs, & prioritized public company pages
+     - Strips boilerplate/hidden Inline XBRL headers, pairs table headers with row values, and persists research_sources (up to 8 MiB fetch / 20,000 extracted chars by default)
      - Logs granular audit events into investigation_events
                |
                v
-  2. Verification Agent (status: verifying -> verified)           [Implemented in Phase 2C]
-     - Uses GeminiService structured JSON output to extract categorized claims from research_sources
-     - Runs deterministic EvidenceValidator: verifies source IDs & verbatim excerpts, rejects fabricated refs, preserves conflicting evidence
+  2. Verification Agent (status: verifying -> verified)           [Phase 2C / 2G]
+     - Uses GeminiService structured JSON output to extract atomic categorized claims from research_sources
+     - Runs deterministic EvidenceValidator: verifies source IDs & verbatim excerpts, rejects raw XBRL QNames & low-context fragments, validates semantic completeness for compound claims, preserves conflicting evidence
      - Assigns verdict: Supported | Contradicted | Unverified and adjusts confidence deterministically
      - Writes traceable rows into the Evidence Ledger (evidence_records)
                |
                v
-  3. Analysis Agent (status: analyzing -> completed)              [Implemented in Phase 2D]
+  3. Analysis Agent (status: analyzing -> completed)              [Phase 2D / 2H]
      - Uses GeminiService structured JSON output to synthesize verified claims
-     - Runs deterministic ReportValidator: requires existing claim IDs per factual statement, separates inferences from facts, preserves contradictions & unverified claims
-     - Persists 12-section InvestigationReport (and Markdown export) before transitioning to completed
+     - Runs deterministic ReportValidator: requires existing claim IDs per factual statement, routes auditor/compliance claims to corporate_governance_and_audit, blocks ungrounded operational extrapolations in business_activities, prevents duplicate claims across thematic sections, separates inferences from facts, and preserves contradictions & unverified claims
+     - Persists structured InvestigationReport (and Markdown export) before transitioning to completed
 ```
 
 If any stage encounters an unrecoverable error, the investigation transitions to `failed` with explicit `error_message` context rather than partial synthetic output. Investigations completing Research Agent execution transition to `research_completed` (never `completed`) until verification and analysis run.
@@ -81,7 +81,7 @@ The **Evidence Ledger** (`evidence_records` table) is the audit backbone of SENT
 | `id` | `UUID string` | Unique ledger record identifier |
 | `investigation_id` | `UUID string (FK)` | Links record to parent `investigations` row |
 | `claim` | `text` | Atomic factual claim or finding under review |
-| `category` | `string` | Claim category (`company_identity`, `products_services`, `business_activities`, `leadership`, `locations`, `technology`, `milestones`) |
+| `category` | `string` | Claim category (`company_identity`, `products_services`, `business_activities`, `governance_audit`, `leadership`, `locations`, `technology`, `milestones`) |
 | `source_name` | `string` | Primary human-readable publisher or document title |
 | `source_url` | `string` | Primary exact public URL where evidence was observed |
 | `evidence_excerpt` | `text` | Primary verbatim supporting or contradicting excerpt |
