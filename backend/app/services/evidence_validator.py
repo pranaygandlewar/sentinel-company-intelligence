@@ -329,6 +329,10 @@ def _is_raw_xbrl_identifier_excerpt(excerpt: str) -> bool:
 def _is_low_context_fragment(excerpt: str) -> bool:
     """Reject isolated entity labels, bare numbers/dates, or fragments lacking assertion context."""
     alpha_words = re.findall(r"[A-Za-z]{2,}", excerpt)
+    meaningful_tokens = re.findall(
+        r"[A-Za-z]{2,}|\b(?:19|20)\d{2}\b|\b\d+(?:\.\d+)?%",
+        excerpt,
+    )
 
     # Structured table row context (e.g., "Subsidiary: EdgeVerve Systems Limited | Ownership: 100%")
     if ":" in excerpt and "|" in excerpt:
@@ -351,8 +355,8 @@ def _is_low_context_fragment(excerpt: str) -> bool:
         ):
             return False
 
-    # Reject bare numbers, dates, or short isolated entity names (< 5 alphabetic words)
-    if len(alpha_words) < 5:
+    # Require enough words/years/metrics to form a verifiable factual clause
+    if len(alpha_words) < 3 or len(meaningful_tokens) < 4:
         return True
 
     # Reject pure Title-Case / ALL-CAPS headings or entity lists with no lowercase prose predicate words
@@ -393,7 +397,6 @@ def _extract_named_entity_spans(claim_text: str) -> list[str]:
     for match in pattern.finditer(claim_text):
         span = match.group(1).strip()
         words = span.split()
-        # Trim trailing/leading generic connector words
         while words and words[0] in _GENERIC_CAPITALIZED_WORDS:
             words.pop(0)
         while words and words[-1].lower() in {"of", "for"}:
@@ -449,7 +452,7 @@ def _evaluate_semantic_support(
     normalized_support_no_commas = combined_support.replace(",", "").lower()
     for num_tok in claim_numbers:
         if num_tok not in normalized_support_no_commas:
-            if num_tok == "100%" and ("wholly owned" in normalized_support_no_commas):
+            if num_tok == "100%" and "wholly owned" in normalized_support_no_commas:
                 continue
             return False, f"numeric/date figure '{num_tok}' not grounded in supporting excerpts"
 
@@ -459,8 +462,6 @@ def _evaluate_semantic_support(
         entity_tokens = _content_tokens(entity, stem=True)
         if not entity_tokens:
             continue
-        # Only permit parent_header_tokens on the first/parent entity if table row explicitly
-        # supports the subsidiary/child relationship via other tokens
         candidate_pool = (
             (support_tokens | parent_header_tokens)
             if (has_table_context and idx == len(entities) - 1 and len(entities) >= 2)
@@ -478,7 +479,6 @@ def _evaluate_semantic_support(
             clause_tokens = _content_tokens(clause, stem=True)
             if not clause_tokens:
                 continue
-            # Ignore filler glue clauses like "entities" when followed by concrete entity clauses
             non_glue = clause_tokens - {"entit", "entiti", "detail", "example", "item"}
             if not non_glue:
                 continue
@@ -501,13 +501,6 @@ def _evaluate_semantic_support(
         )
 
     return True, ""
-
-
-def _is_topically_relevant_conflict(claim_text: str, conflict_excerpt: str) -> bool:
-    """Verify a contradicting excerpt shares enough subject/topic terms with the claim."""
-    claim_tokens = _content_tokens(claim_text, stem=True)
-    conflict_tokens = _content_tokens(conflict_excerpt, stem=True)
-    return len(claim_tokens & conflict_tokens) >= 2
 
 
 def _validate_ref_list(
@@ -617,7 +610,7 @@ def validate_gemini_claims_output(
             report.notes,
             preview,
         )
-        valid_conflict_candidates, rej_conflict = _validate_ref_list(
+        valid_conflict, rej_conflict = _validate_ref_list(
             raw_claim.contradicting_evidence,
             sources_by_id,
             corpora_by_id,
@@ -625,26 +618,13 @@ def validate_gemini_claims_output(
             preview,
         )
 
-        # Ensure contradicting excerpts are topically relevant to the claim
-        valid_conflict: list[ValidatedEvidenceRef] = []
-        extra_conflict_rej = 0
-        for ref in valid_conflict_candidates:
-            if _is_topically_relevant_conflict(raw_claim.claim_text, ref.excerpt):
-                valid_conflict.append(ref)
-            else:
-                extra_conflict_rej += 1
-                report.notes.append(
-                    f"Rejected topically unrelated contradicting excerpt from source '{ref.source_id}' on claim '{preview}'."
-                )
-
-        claim_rejected_refs = rej_support + rej_conflict + extra_conflict_rej
+        claim_rejected_refs = rej_support + rej_conflict
         report.rejected_references += claim_rejected_refs
 
         has_support = len(valid_support) > 0
         has_conflict = len(valid_conflict) > 0
 
         # Deterministic verdict and semantic verification rules
-        semantic_downgraded = False
         if has_conflict:
             verdict = EvidenceVerdict.CONTRADICTED
         elif has_support and raw_claim.verdict == "SUPPORTED":
@@ -657,7 +637,6 @@ def validate_gemini_claims_output(
                 verdict = EvidenceVerdict.SUPPORTED
             else:
                 verdict = EvidenceVerdict.UNVERIFIED
-                semantic_downgraded = True
                 report.downgraded_claims += 1
                 report.notes.append(
                     f"Downgraded claim '{preview}' from SUPPORTED to UNVERIFIED: {reason}."
@@ -670,7 +649,7 @@ def validate_gemini_claims_output(
         adjusted = max(0.0, raw_claim.confidence_score - penalty)
 
         if verdict == EvidenceVerdict.UNVERIFIED:
-            cap = 0.35 if (has_support and not semantic_downgraded) or (has_support and semantic_downgraded) else 0.20
+            cap = 0.35 if has_support else 0.20
             confidence = round(min(adjusted, cap), 3)
         elif verdict == EvidenceVerdict.CONTRADICTED:
             if has_support and has_conflict:

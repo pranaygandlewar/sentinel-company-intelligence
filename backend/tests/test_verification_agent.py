@@ -1,4 +1,4 @@
-"""Mocked unit and integration tests for Phase 2C VerificationAgent and EvidenceValidator."""
+"""Mocked unit and integration tests for VerificationAgent and semantic EvidenceValidator."""
 
 import json
 import socket
@@ -192,13 +192,11 @@ def test_validator_supported_contradicted_unverified_and_conflicting_sources() -
 
     conflicting_claim = report.claims[1]
     assert conflicting_claim.verdict == EvidenceVerdict.CONTRADICTED
-    # Preserves BOTH supporting and contradicting evidence
     assert len(conflicting_claim.supporting_evidence) == 1
     assert len(conflicting_claim.contradicting_evidence) == 1
     assert conflicting_claim.confidence_score <= 0.70
 
     missing_ev_claim = report.claims[2]
-    # Missing evidence downgraded deterministically to UNVERIFIED with capped low confidence
     assert missing_ev_claim.verdict == EvidenceVerdict.UNVERIFIED
     assert missing_ev_claim.confidence_score <= 0.20
 
@@ -234,6 +232,208 @@ def test_validator_rejects_nonexistent_source_ids_and_fabricated_excerpts() -> N
     assert claim.verdict == EvidenceVerdict.UNVERIFIED
     assert claim.supporting_evidence == []
     assert claim.confidence_score <= 0.20
+
+
+def test_validator_rejects_raw_xbrl_identifiers_and_isolated_fragments() -> None:
+    sec_source = ResearchSource(
+        id="src-sec",
+        investigation_id="inv-sec",
+        source_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+        canonical_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+        page_title="Infosys Limited — Form 20-F",
+        meta_description=None,
+        headings_json='["20-F"]',
+        extracted_text=(
+            "infy:EdgeVerveSystemsLimitedEdgeVerveMember "
+            "infy:InfosysBPMLimitedMember "
+            "EdgeVerve Systems Limited "
+            "2026 "
+            "EdgeVerveSystemsLimitedEdgeVerveMember"
+        ),
+        extracted_facts_json="[]",
+        content_hash="hash-sec",
+        http_status=200,
+        retrieval_status="retrieved",
+    )
+
+    payload = {
+        "claims": [
+            {
+                "claim_text": "Infosys operates with segments and entities such as EdgeVerve Systems Limited and Infosys BPM Limited.",
+                "category": "business_activities",
+                "verdict": "SUPPORTED",
+                "supporting_evidence": [
+                    {
+                        "source_id": "src-sec",
+                        "excerpt": "infy:EdgeVerveSystemsLimitedEdgeVerveMember",
+                    },
+                    {
+                        "source_id": "src-sec",
+                        "excerpt": "infy:InfosysBPMLimitedMember",
+                    },
+                ],
+                "contradicting_evidence": [],
+                "confidence_score": 0.85,
+            },
+            {
+                "claim_text": "EdgeVerve Systems Limited is a wholly owned subsidiary of Infosys Limited.",
+                "category": "company_identity",
+                "verdict": "SUPPORTED",
+                "supporting_evidence": [
+                    {
+                        "source_id": "src-sec",
+                        "excerpt": "EdgeVerve Systems Limited",
+                    },
+                    {
+                        "source_id": "src-sec",
+                        "excerpt": "EdgeVerveSystemsLimitedEdgeVerveMember",
+                    },
+                ],
+                "contradicting_evidence": [],
+                "confidence_score": 0.85,
+            },
+        ]
+    }
+
+    report = validate_gemini_claims_output(json.dumps(payload), [sec_source])
+    assert report.rejected_references == 4
+    assert len(report.claims) == 2
+    for claim in report.claims:
+        assert claim.verdict == EvidenceVerdict.UNVERIFIED
+        assert claim.supporting_evidence == []
+        assert claim.confidence_score <= 0.20
+    assert any("xbrl" in note.lower() for note in report.notes)
+
+
+def test_validator_accepts_subsidiary_ownership_table_and_segment_reporting() -> None:
+    sec_source = ResearchSource(
+        id="src-sec-clean",
+        investigation_id="inv-sec-clean",
+        source_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+        canonical_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+        page_title="Infosys Limited — Form 20-F",
+        meta_description=None,
+        headings_json='["Subsidiaries of Infosys Limited", "Section 2.21 Segment Reporting"]',
+        extracted_text=(
+            "Subsidiaries of Infosys Limited\n"
+            "Name of the subsidiary: EdgeVerve Systems Limited | Country of incorporation: India | Ownership: 100%\n"
+            "Name of the subsidiary: Infosys BPM Limited | Country of incorporation: India | Ownership: 100%\n"
+            "Section 2.21 Segment Reporting\n"
+            "The Company has seven reportable business segments: Financial Services, Retail, Communication, "
+            "Energy, Utilities, Resources and Services, Manufacturing, Hi-Tech, and Life Sciences."
+        ),
+        extracted_facts_json="[]",
+        content_hash="hash-sec-clean",
+        http_status=200,
+        retrieval_status="retrieved",
+    )
+
+    payload = {
+        "claims": [
+            {
+                "claim_text": "EdgeVerve Systems Limited is a wholly owned subsidiary of Infosys Limited.",
+                "category": "company_identity",
+                "verdict": "SUPPORTED",
+                "supporting_evidence": [
+                    {
+                        "source_id": "src-sec-clean",
+                        "excerpt": "Name of the subsidiary: EdgeVerve Systems Limited | Country of incorporation: India | Ownership: 100%",
+                    }
+                ],
+                "contradicting_evidence": [],
+                "confidence_score": 0.92,
+            },
+            {
+                "claim_text": "Infosys reports operating business segments including Financial Services and Retail.",
+                "category": "business_activities",
+                "verdict": "SUPPORTED",
+                "supporting_evidence": [
+                    {
+                        "source_id": "src-sec-clean",
+                        "excerpt": (
+                            "The Company has seven reportable business segments: Financial Services, Retail, "
+                            "Communication, Energy, Utilities, Resources and Services, Manufacturing, Hi-Tech, and Life Sciences."
+                        ),
+                    }
+                ],
+                "contradicting_evidence": [],
+                "confidence_score": 0.90,
+            },
+        ]
+    }
+
+    report = validate_gemini_claims_output(json.dumps(payload), [sec_source])
+    assert report.rejected_references == 0
+    assert report.downgraded_claims == 0
+    assert len(report.claims) == 2
+    assert report.claims[0].verdict == EvidenceVerdict.SUPPORTED
+    assert report.claims[0].confidence_score == 0.85  # single-source cap preserved
+    assert report.claims[1].verdict == EvidenceVerdict.SUPPORTED
+    assert report.claims[1].confidence_score == 0.85
+
+
+def test_validator_downgrades_partially_supported_compound_claims() -> None:
+    sources = _make_sample_sources()
+    sec_source = ResearchSource(
+        id="src-sub-only",
+        investigation_id="inv-1",
+        source_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+        canonical_url="https://www.sec.gov/Archives/edgar/data/1067491/000119312526270520/infy-20260331.htm",
+        page_title="Infosys Limited — Form 20-F",
+        meta_description=None,
+        headings_json='["Subsidiaries"]',
+        extracted_text=(
+            "Name of the subsidiary: EdgeVerve Systems Limited | Country of incorporation: India | Ownership: 100%\n"
+            "Name of the subsidiary: Infosys BPM Limited | Country of incorporation: India | Ownership: 100%"
+        ),
+        extracted_facts_json="[]",
+        content_hash="hash-sub-only",
+        http_status=200,
+        retrieval_status="retrieved",
+    )
+
+    payload = {
+        "claims": [
+            {
+                "claim_text": "Infosys operates with segments and entities such as EdgeVerve Systems Limited and Infosys BPM Limited.",
+                "category": "business_activities",
+                "verdict": "SUPPORTED",
+                "supporting_evidence": [
+                    {
+                        "source_id": "src-sub-only",
+                        "excerpt": "Name of the subsidiary: EdgeVerve Systems Limited | Country of incorporation: India | Ownership: 100%",
+                    }
+                ],
+                "contradicting_evidence": [],
+                "confidence_score": 0.85,
+            },
+            {
+                "claim_text": "Helios Robotics operates engineering hubs in Austin and Zurich.",
+                "category": "locations",
+                "verdict": "SUPPORTED",
+                "supporting_evidence": [
+                    {
+                        "source_id": "src-1",
+                        "excerpt": "Helios Robotics builds autonomous warehouse inspection drones in Austin, Texas.",
+                    }
+                ],
+                "contradicting_evidence": [],
+                "confidence_score": 0.88,
+            },
+        ]
+    }
+
+    report = validate_gemini_claims_output(json.dumps(payload), [*sources, sec_source])
+    assert report.downgraded_claims == 2
+    assert len(report.claims) == 2
+
+    compound_infosys = report.claims[0]
+    assert compound_infosys.verdict == EvidenceVerdict.UNVERIFIED
+    assert compound_infosys.confidence_score <= 0.35
+
+    compound_helios = report.claims[1]
+    assert compound_helios.verdict == EvidenceVerdict.UNVERIFIED
+    assert compound_helios.confidence_score <= 0.35
 
 
 def test_validator_handles_invalid_json_and_confidence_bounds() -> None:
@@ -342,7 +542,6 @@ def test_end_to_end_verification_persistence_and_state_transitions(
     assert v_data["unverified_count"] == 1
     assert v_data["error_message"] is None
 
-    # Verify /api/investigations/{id}/evidence returns structured verified claims
     ev_resp = client.get(f"/api/investigations/{inv_id}/evidence")
     assert ev_resp.status_code == 200
     ev_data = ev_resp.json()
@@ -353,7 +552,7 @@ def test_end_to_end_verification_persistence_and_state_transitions(
     supported = next(r for r in records if r["verdict"] == "Supported")
     assert supported["category"] == "products_services"
     assert supported["source_url"] == "https://helios.example.com"
-    assert supported["confidence_score"] <= 0.85  # single-source cap applied
+    assert supported["confidence_score"] <= 0.85
     assert len(supported["supporting_evidence"]) == 1
     assert supported["verified_at"] is not None
 
@@ -365,13 +564,11 @@ def test_end_to_end_verification_persistence_and_state_transitions(
     assert unverified["supporting_evidence"] == []
     assert unverified["confidence_score"] <= 0.20
 
-    # Verify investigation detail endpoint also exposes persisted evidence_records
     detail_resp = client.get(f"/api/investigations/{inv_id}")
     assert detail_resp.status_code == 200
     assert detail_resp.json()["status"] == "verified"
     assert len(detail_resp.json()["evidence_records"]) == 3
 
-    # Verify events recorded RESEARCH_COMPLETED -> VERIFYING -> VERIFIED transitions
     events = client.get(f"/api/investigations/{inv_id}/events").json()["events"]
     event_types = [e["event_type"] for e in events]
     assert "status_changed" in event_types
@@ -386,7 +583,6 @@ def test_verification_failure_transitions_to_failed_and_never_marks_verified(
 ) -> None:
     inv_id, _ = _create_and_run_research(client)
 
-    # 1. Invalid JSON from Gemini
     with patch(
         "app.agents.verification_agent.GeminiService.extract_structured_claims",
         return_value="invalid-non-json-response",
@@ -398,7 +594,6 @@ def test_verification_failure_transitions_to_failed_and_never_marks_verified(
     assert resp_bad_json.json()["claims_verified"] == 0
     assert "invalid json" in resp_bad_json.json()["error_message"].lower()
 
-    # 2. GeminiServiceError (e.g. quota exceeded)
     with patch(
         "app.agents.verification_agent.GeminiService.extract_structured_claims",
         side_effect=GeminiServiceError(

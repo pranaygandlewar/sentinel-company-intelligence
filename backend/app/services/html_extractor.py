@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import hashlib
 import re
 from urllib.parse import urljoin, urlparse
-from bs4 import BeautifulSoup, Comment, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
 from app.core.url_security import (
     URLSecurityError,
@@ -79,6 +79,26 @@ _NOISE_TAGS = frozenset(
     }
 )
 
+_BLOCK_BOUNDARY_TAGS = frozenset(
+    {
+        "p",
+        "div",
+        "section",
+        "article",
+        "table",
+        "ul",
+        "ol",
+        "li",
+        "blockquote",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+    }
+)
+
 _HIDDEN_XBRL_TAGS = frozenset(
     {
         "ix:header",
@@ -126,6 +146,20 @@ class ExtractedPageContent:
 
 def _clean_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _extract_heading_text(heading_tag: Tag) -> str:
+    """Extract heading text while guarding against unclosed headings wrapping block elements."""
+    parts: list[str] = []
+    for child in heading_tag.children:
+        if isinstance(child, NavigableString):
+            parts.append(str(child))
+        elif isinstance(child, Tag):
+            child_name = (child.name or "").lower()
+            if child_name in _BLOCK_BOUNDARY_TAGS:
+                break
+            parts.append(child.get_text(" ", strip=True))
+    return _clean_whitespace(" ".join(parts))
 
 
 def _is_raw_xbrl_line(text: str) -> bool:
@@ -296,7 +330,6 @@ def _format_tables_in_soup(soup: BeautifulSoup, content_root: Tag) -> None:
                 formatted_lines.append(caption_text)
 
         for _, row_cells in parsed_rows[body_start_idx:]:
-            # Re-check multi-row header repetition inside tbody
             if row_cells == header_row:
                 continue
 
@@ -434,7 +467,7 @@ def extract_html_content(
     headings: list[str] = []
     seen_headings: set[str] = set()
     for heading_tag in content_root.find_all(["h1", "h2", "h3"]):
-        text = _clean_whitespace(heading_tag.get_text(" ", strip=True))
+        text = _extract_heading_text(heading_tag)
         if 2 <= len(text) <= 200 and not _is_raw_xbrl_line(text):
             key = text.lower()
             if key not in seen_headings:
