@@ -465,7 +465,7 @@ export function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-obsidian-950 text-slate-100">
+    <div className="flex h-screen overflow-hidden bg-obsidian-950 text-slate-100">
       <Sidebar
         activeSection={section}
         onNavigate={(target) => setSection(target)}
@@ -475,9 +475,9 @@ export function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Mobile Header */}
-        <header className="flex items-center justify-between border-b border-slate-800/80 bg-obsidian-950 px-4 py-3 lg:hidden">
+        <header className="flex shrink-0 items-center justify-between border-b border-slate-800/80 bg-obsidian-950 px-4 py-3 lg:hidden">
           <div className="flex items-center gap-2.5">
             <Shield className="h-5 w-5 text-cyan-400" />
             <span className="text-sm font-semibold tracking-[0.14em]">SENTINEL</span>
@@ -492,7 +492,8 @@ export function App() {
           </button>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
           {listError && (
             <div className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
               <div className="flex items-center gap-2">
@@ -586,7 +587,8 @@ export function App() {
               onDownloadReport={handleDownloadReport}
             />
           )}
-        </main>
+          </main>
+        </div>
       </div>
     </div>
   );

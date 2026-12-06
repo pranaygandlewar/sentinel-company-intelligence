@@ -46,7 +46,7 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const content = (
-    <div className="flex h-full w-64 flex-col border-r border-slate-800/80 bg-obsidian-950">
+    <div className="flex h-full w-64 flex-col overflow-hidden border-r border-slate-800/80 bg-obsidian-950">
       {/* Branding */}
       <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
         <div className="flex items-center gap-3">
@@ -76,7 +76,7 @@ export function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Primary navigation">
+      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
         <div className="px-2.5 pb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           Operations
         </div>
@@ -151,7 +151,7 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block lg:shrink-0">{content}</aside>
+      <aside className="hidden h-full lg:block lg:shrink-0">{content}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
