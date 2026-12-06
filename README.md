@@ -18,21 +18,21 @@ SENTINEL solves this by separating **collection**, **verification**, and **synth
 
 ---
 
-## Current Capabilities (Phase 2D)
+## Current Capabilities
 
 - **Modular FastAPI Backend** with SQLite + SQLAlchemy persistence, Pydantic validation, CORS, environment configuration, and structured error envelopes.
 - **Gemini Provider Connectivity (`GET /api/ai/health`):** Backend-only Google GenAI SDK (`google-genai`) health check with sanitized connectivity reporting.
 - **Real Research Agent (`POST /api/investigations/{id}/run`):**
   - Validates and normalizes target company URLs with strict SSRF protections (HTTP/HTTPS only, blocks localhost/private/loopback/link-local/reserved IPs, validates DNS resolution and redirect hops, enforces response-size and timeout limits, respects `robots.txt`).
-  - Retrieves the homepage and prioritizes public company pages (`About`, `Company`, `Products`, `Services`, `Solutions`, `Team`, `Contact`).
+  - Retrieves the homepage, explicitly supplied additional public URLs (one URL per line or pasted list), and prioritized public company pages (`About`, `Company`, `Products`, `Services`, `Solutions`, `Team`, `Contact`), handling bounded large HTML documents cleanly and stripping hidden Inline XBRL header metadata while preserving header-paired table rows.
   - Transitions investigations across `pending -> researching -> research_completed` (or `failed`) and persists `research_sources` and `investigation_events`.
 - **Evidence Verification Agent (`POST /api/investigations/{id}/verify`):**
-  - Uses `GeminiService` structured JSON output to extract categorized company claims strictly from persisted `ResearchSource` records.
-  - Enforces deterministic validation (`evidence_validator.py`): checks source IDs and verbatim excerpts, strips fabricated references, preserves conflicting sources, downgrades unsupported claims to `Unverified`, and computes bounded confidence scores.
+  - Uses `GeminiService` structured JSON output to extract atomic, categorized company claims strictly from persisted `ResearchSource` records.
+  - Enforces deterministic validation (`evidence_validator.py`): checks source IDs and verbatim excerpts, rejects raw XBRL identifiers and low-context fragments, evaluates semantic completeness for compound claims, preserves conflicting sources, downgrades unsupported claims to `Unverified`, and computes bounded confidence scores.
   - Transitions investigations across `research_completed -> verifying -> verified` (or `failed`) and persists traceable `evidence_records`.
 - **Intelligence Analysis Agent & Report Export (`POST /api/investigations/{id}/analyze`, `POST /api/investigations/{id}/execute`):**
-  - Synthesizes verified claims into a 12-section structured report (`InvestigationReport`), separating verified facts, contradictions, unverified claims, explicitly labeled analytical inferences, information gaps, sources, and overall confidence.
-  - Enforces deterministic claim-ID grounding (`report_validator.py`): rejects unsupported factual statements and invalid claim references.
+  - Synthesizes verified claims into a structured report (`InvestigationReport`), separating company overview, executive summary, company identity & background, products & services, business activities, corporate governance/audit/compliance, verified findings, contradictions, unverified claims, explicitly labeled analytical inferences, information gaps, sources, and overall confidence.
+  - Enforces deterministic claim-ID grounding and section accuracy (`report_validator.py`): prevents auditor/compliance claims or ungrounded operational phrasing from entering `business_activities`, prevents duplicate claims across thematic sections, and rejects invalid claim references.
   - Transitions investigations across `verified -> analyzing -> completed` (or `failed`) and exposes `GET /api/investigations/{id}/report` and `GET /api/investigations/{id}/report/export` (Markdown).
 - **Dark Intelligence Operations Frontend** with Dashboard, New Investigation flow, Investigation History, Investigation Workspace, Evidence Ledger, Intelligence Report layout, and Settings.
 - **Zero Fabrication Guarantee:** SENTINEL never invents company facts, sources, excerpts, verification verdicts, or unsupported report claims.
@@ -158,9 +158,11 @@ copy .env.example .env
 | `ANALYSIS_TIMEOUT_SECONDS` | `30.0` | Timeout for Gemini intelligence report synthesis calls |
 | `RESEARCH_MAX_PAGES` | `8` | Maximum public pages retrieved per investigation |
 | `RESEARCH_TIMEOUT_SECONDS` | `10.0` | HTTP timeout per fetched page |
-| `RESEARCH_MAX_RESPONSE_BYTES` | `2097152` | Maximum response payload size in bytes (2 MiB) |
+| `RESEARCH_MAX_RESPONSE_BYTES` | `8388608` | Maximum response payload size in bytes (8 MiB) |
+| `RESEARCH_TRUNCATE_OVERSIZED_HTML` | `true` | Whether oversized HTML responses above limit store a bounded prefix |
 | `RESEARCH_MAX_REDIRECTS` | `5` | Maximum redirect hops followed per URL |
 | `RESEARCH_MAX_EXTRACTED_CHARS` | `20000` | Maximum extracted text length stored per source |
+| `RESEARCH_USER_AGENT` | `SENTINEL-ResearchAgent/0.2` | Honest crawler User-Agent string |
 
 ### Frontend (`frontend/.env`)
 
@@ -201,13 +203,14 @@ Open `http://127.0.0.1:5173` in your browser.
 | `GET` | `/api/investigations` | List all investigations ordered newest first |
 | `POST` | `/api/investigations` | Create a new investigation (`status: "pending"`) |
 | `GET` | `/api/investigations/{investigation_id}` | Fetch investigation detail and Evidence Ledger records |
+| `DELETE` | `/api/investigations/{investigation_id}` | Delete an investigation and cascade-remove its persisted records |
 | `POST` | `/api/investigations/{investigation_id}/run` | Run the Research Agent (`pending -> researching -> research_completed` or `failed`) |
 | `POST` | `/api/investigations/{investigation_id}/verify` | Run the Verification Agent (`research_completed -> verifying -> verified` or `failed`) |
 | `POST` | `/api/investigations/{investigation_id}/analyze` | Run the Analysis Agent (`verified -> analyzing -> completed` or `failed`) |
 | `POST` | `/api/investigations/{investigation_id}/execute` | Execute the full Research -> Verification -> Analysis pipeline in sequence |
 | `GET` | `/api/investigations/{investigation_id}/events` | Fetch ordered lifecycle, Research, Verification, and Analysis audit events |
 | `GET` | `/api/investigations/{investigation_id}/evidence` | Fetch persisted retrieved web sources and verified Evidence Ledger entries |
-| `GET` | `/api/investigations/{investigation_id}/report` | Fetch the persisted 12-section structured intelligence report |
+| `GET` | `/api/investigations/{investigation_id}/report` | Fetch the persisted structured intelligence report |
 | `GET` | `/api/investigations/{investigation_id}/report/export` | Export the persisted intelligence report as downloadable Markdown |
 
 ---
@@ -221,10 +224,11 @@ cd backend
 .\.venv\Scripts\pytest -v
 ```
 
-Run frontend typecheck and production build verification:
+Run frontend unit tests, typecheck, and production build verification:
 
 ```powershell
 cd frontend
+npm test
 npm run typecheck
 npm run build
 ```
@@ -233,7 +237,7 @@ npm run build
 
 ## GitHub Repository Information
 
-- **Repository Name:** `Sentinel-Company-Intelligence`
+- **Repository Name:** `sentinel-company-intelligence`
 - **Visibility:** Public
 - **Initial Branch:** `main`
 - **Description:** *"SENTINEL is an autonomous company intelligence investigator that researches public information and produces evidence-backed reports."*
